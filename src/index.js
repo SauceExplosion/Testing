@@ -15,10 +15,12 @@ export default {
           });
         }
 
-        // Sanitize file name to avoid unsafe characters or path traversal
+        const rawUserId = String(formData.get("userId") || "guest");
+        const safeUserId = rawUserId.replace(/[^a-zA-Z0-9_-]/g, "_");
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-        const key = safeName;
 
+        const key = `users/${safeUserId}/${Date.now()}-${safeName}`;
+        
         await env.ASSETS_BUCKET.put(key, await file.arrayBuffer(), {
           httpMetadata: {
             contentType: file.type || "application/octet-stream"
