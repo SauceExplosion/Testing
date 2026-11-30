@@ -1,28 +1,98 @@
 <!DOCTYPE html>
-<html lang="zh-Hant">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Game Platform</title>
+  <title>AI Mini-Game Studio</title>
   <style>
-    body { font-family: sans-serif; max-width: 800px; margin: 40px auto; padding: 0 16px; }
-    .card { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
-    a.btn { display: inline-block; padding: 8px 14px; background: #111; color: #fff; text-decoration: none; border-radius: 6px; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 800px;
+      margin: 40px auto;
+      padding: 0 16px;
+      color: #111;
+    }
+    .card {
+      border: 1px solid #ddd;
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    a.btn, button {
+      display: inline-block;
+      padding: 8px 14px;
+      background: #111;
+      color: #fff;
+      text-decoration: none;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    #status {
+      margin-top: 12px;
+      font-size: 14px;
+      color: #333;
+      word-break: break-all;
+    }
   </style>
 </head>
 <body>
-  <h1>AI Game Platform</h1>
+  <h1>AI Mini-Game Studio</h1>
+  <p>Upload assets, generate games with AI, and publish them to the cloud.</p>
 
   <div class="card">
-    <h2>Games</h2>
-    <a class="btn" href="/Game1/">Game 1</a>
-    <a class="btn" href="/Game2/">Game 2</a>
+    <h2>Published Games</h2>
+    <a class="btn" href="/Game1/">Play Game 1</a>
+    <a class="btn" href="/Game2/">Play Game 2</a>
   </div>
 
   <div class="card">
-    <h2>Upload assets</h2>
+    <h2>Upload Asset to R2</h2>
     <input type="file" id="assetInput" />
-    <button type="button" disabled>Upload</button>
+    <button type="button" id="uploadBtn">Upload</button>
+    <div id="status"></div>
   </div>
+
+  <script>
+    const input = document.getElementById("assetInput");
+    const uploadBtn = document.getElementById("uploadBtn");
+    const statusEl = document.getElementById("status");
+
+    uploadBtn.addEventListener("click", async () => {
+      const file = input.files[0];
+      if (!file) {
+        statusEl.textContent = "Please select a file first.";
+        return;
+      }
+
+      uploadBtn.disabled = true;
+      statusEl.textContent = "Uploading...";
+
+      try {
+        const formData = new FormData();
+        formData.append("file", file);
+
+        const res = await fetch("/api/upload", {
+          method: "POST",
+          body: formData
+        });
+
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || "Upload failed");
+        }
+
+        statusEl.innerHTML = `Uploaded successfully! Asset URL: <code>${data.url}</code>`;
+      } catch (err) {
+        statusEl.textContent = "Error: " + err.message;
+      } finally {
+        uploadBtn.disabled = false;
+      }
+    });
+  </script>
 </body>
 </html>
