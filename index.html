@@ -44,6 +44,10 @@
       border-radius: 6px;
       cursor: pointer;
     }
+    button.secondary {
+      background: #444;
+      margin-left: 8px;
+    }
     button:disabled {
       opacity: 0.5;
       cursor: not-allowed;
@@ -53,6 +57,20 @@
       font-size: 14px;
       color: #333;
       word-break: break-all;
+    }
+    ul.asset-list {
+      list-style: none;
+      padding: 0;
+      margin: 12px 0 0;
+    }
+    ul.asset-list li {
+      padding: 8px 0;
+      border-bottom: 1px solid #eee;
+      font-size: 14px;
+      word-break: break-all;
+    }
+    ul.asset-list li:last-child {
+      border-bottom: none;
     }
   </style>
 </head>
@@ -80,14 +98,57 @@
     </div>
 
     <button type="button" id="uploadBtn">Upload</button>
+    <button type="button" id="refreshBtn" class="secondary">Refresh Assets</button>
     <div id="status"></div>
+  </div>
+
+  <div class="card">
+    <h2>Uploaded Assets</h2>
+    <div id="assetsMeta" style="font-size: 14px; color: #555;"></div>
+    <ul class="asset-list" id="assetList"></ul>
   </div>
 
   <script>
     const userIdInput = document.getElementById("userIdInput");
     const assetInput = document.getElementById("assetInput");
     const uploadBtn = document.getElementById("uploadBtn");
+    const refreshBtn = document.getElementById("refreshBtn");
     const statusEl = document.getElementById("status");
+    const assetsMetaEl = document.getElementById("assetsMeta");
+    const assetListEl = document.getElementById("assetList");
+
+    function getCurrentUserId() {
+      return userIdInput.value.trim() || "guest";
+    }
+
+    async function loadAssets() {
+      const userId = getCurrentUserId();
+      assetsMetaEl.textContent = `Loading assets for "${userId}"...`;
+      assetListEl.innerHTML = "";
+
+      try {
+        const res = await fetch(`/api/assets?userId=${encodeURIComponent(userId)}`);
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || "Failed to load assets");
+        }
+
+        assetsMetaEl.textContent = `User: ${data.userId} | Total: ${data.count}`;
+
+        if (data.assets.length === 0) {
+          assetListEl.innerHTML = "<li>No assets found for this user.</li>";
+          return;
+        }
+
+        for (const item of data.assets) {
+          const li = document.createElement("li");
+          li.innerHTML = `<a href="${item.url}" target="_blank" rel="noopener">${item.url}</a> (${item.size} bytes)`;
+          assetListEl.appendChild(li);
+        }
+      } catch (err) {
+        assetsMetaEl.textContent = `Error: ${err.message}`;
+      }
+    }
 
     uploadBtn.addEventListener("click", async () => {
       const file = assetInput.files[0];
@@ -96,9 +157,7 @@
         return;
       }
 
-      // Use entered User ID if provided; otherwise fall back to "guest"
-      const userId = userIdInput.value.trim() || "guest";
-
+      const userId = getCurrentUserId();
       uploadBtn.disabled = true;
       statusEl.textContent = "Uploading...";
 
@@ -118,12 +177,19 @@
         }
 
         statusEl.innerHTML = `Uploaded successfully! Asset URL: <code>${data.url}</code>`;
+        assetInput.value = "";
+        await loadAssets();
       } catch (err) {
         statusEl.textContent = "Error: " + err.message;
       } finally {
         uploadBtn.disabled = false;
       }
     });
+
+    refreshBtn.addEventListener("click", loadAssets);
+
+    // Load default user's assets on page load
+    loadAssets();
   </script>
 </body>
 </html>
