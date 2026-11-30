@@ -18,6 +18,22 @@
       padding: 16px;
       margin-bottom: 16px;
     }
+    .field {
+      margin-bottom: 12px;
+    }
+    label {
+      display: block;
+      font-size: 14px;
+      margin-bottom: 4px;
+      font-weight: 600;
+    }
+    input[type="text"] {
+      padding: 8px 10px;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+      width: 260px;
+      max-width: 100%;
+    }
     a.btn, button {
       display: inline-block;
       padding: 8px 14px;
@@ -52,29 +68,43 @@
 
   <div class="card">
     <h2>Upload Asset to R2</h2>
-    <input type="file" id="assetInput" />
+
+    <div class="field">
+      <label for="userIdInput">User ID (optional, defaults to "guest")</label>
+      <input type="text" id="userIdInput" placeholder="e.g. alice or test_user_1" />
+    </div>
+
+    <div class="field">
+      <label for="assetInput">Select Asset File</label>
+      <input type="file" id="assetInput" />
+    </div>
+
     <button type="button" id="uploadBtn">Upload</button>
     <div id="status"></div>
   </div>
 
   <script>
-    const input = document.getElementById("assetInput");
+    const userIdInput = document.getElementById("userIdInput");
+    const assetInput = document.getElementById("assetInput");
     const uploadBtn = document.getElementById("uploadBtn");
     const statusEl = document.getElementById("status");
 
     uploadBtn.addEventListener("click", async () => {
-      const file = input.files[0];
+      const file = assetInput.files[0];
       if (!file) {
         statusEl.textContent = "Please select a file first.";
         return;
       }
+
+      // Use entered User ID if provided; otherwise fall back to "guest"
+      const userId = userIdInput.value.trim() || "guest";
 
       uploadBtn.disabled = true;
       statusEl.textContent = "Uploading...";
 
       try {
         const formData = new FormData();
-        formData.append("userId", "user123");
+        formData.append("userId", userId);
         formData.append("file", file);
 
         const res = await fetch("/api/upload", {
