@@ -43,10 +43,11 @@
       border: none;
       border-radius: 6px;
       cursor: pointer;
+      margin-right: 8px;
+      margin-bottom: 8px;
     }
     button.secondary {
       background: #444;
-      margin-left: 8px;
     }
     button:disabled {
       opacity: 0.5;
@@ -57,6 +58,11 @@
       font-size: 14px;
       color: #333;
       word-break: break-all;
+    }
+    .meta {
+      font-size: 14px;
+      color: #555;
+      margin-bottom: 10px;
     }
     ul.asset-list {
       list-style: none;
@@ -79,46 +85,80 @@
   <p>Upload assets, generate games with AI, and publish them to the cloud.</p>
 
   <div class="card">
+    <h2>User Workspace</h2>
+    <div class="field">
+      <label for="userIdInput">User ID (optional, defaults to "guest")</label>
+      <input type="text" id="userIdInput" placeholder="e.g. User-1" />
+    </div>
+    <button type="button" id="loadUserBtn">Load Games &amp; Assets</button>
+  </div>
+
+  <div class="card">
     <h2>Published Games</h2>
-    <a class="btn" href="/Game1/">Play Game 1</a>
-    <a class="btn" href="/Game2/">Play Game 2</a>
+    <div id="gamesMeta" class="meta"></div>
+    <div id="gamesList"></div>
   </div>
 
   <div class="card">
     <h2>Upload Asset to R2</h2>
-
-    <div class="field">
-      <label for="userIdInput">User ID (optional, defaults to "guest")</label>
-      <input type="text" id="userIdInput" placeholder="e.g. alice or test_user_1" />
-    </div>
-
     <div class="field">
       <label for="assetInput">Select Asset File</label>
       <input type="file" id="assetInput" />
     </div>
-
     <button type="button" id="uploadBtn">Upload</button>
-    <button type="button" id="refreshBtn" class="secondary">Refresh Assets</button>
     <div id="status"></div>
   </div>
 
   <div class="card">
     <h2>Uploaded Assets</h2>
-    <div id="assetsMeta" style="font-size: 14px; color: #555;"></div>
+    <div id="assetsMeta" class="meta"></div>
     <ul class="asset-list" id="assetList"></ul>
   </div>
 
   <script>
     const userIdInput = document.getElementById("userIdInput");
+    const loadUserBtn = document.getElementById("loadUserBtn");
+    const gamesMetaEl = document.getElementById("gamesMeta");
+    const gamesListEl = document.getElementById("gamesList");
     const assetInput = document.getElementById("assetInput");
     const uploadBtn = document.getElementById("uploadBtn");
-    const refreshBtn = document.getElementById("refreshBtn");
     const statusEl = document.getElementById("status");
     const assetsMetaEl = document.getElementById("assetsMeta");
     const assetListEl = document.getElementById("assetList");
 
     function getCurrentUserId() {
       return userIdInput.value.trim() || "guest";
+    }
+
+    async function loadGames() {
+      const userId = getCurrentUserId();
+      gamesMetaEl.textContent = `Loading games for "${userId}"...`;
+      gamesListEl.innerHTML = "";
+
+      try {
+        const res = await fetch(`/api/games?userId=${encodeURIComponent(userId)}`);
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || "Failed to load games");
+        }
+
+        gamesMetaEl.textContent = `User: ${data.userId} | Total: ${data.count}`;
+
+        if (data.games.length === 0) {
+          gamesListEl.innerHTML = `<p style="font-size: 14px; color: #666; margin: 0;">No games found under User/${data.userId}/.</p>`;
+          return;
+        }
+
+        for (const game of data.games) {
+          const link = document.createElement("a");
+          link.className = "btn";
+          link.href = game.url;
+          link.textContent = `Play ${game.name}`;
+          gamesListEl.appendChild(link);
+        }
+      } catch (err) {
+        gamesMetaEl.textContent = `Error: ${err.message}`;
+      }
     }
 
     async function loadAssets() {
@@ -149,6 +189,17 @@
         assetsMetaEl.textContent = `Error: ${err.message}`;
       }
     }
+
+    async function loadAllUserData() {
+      await Promise.all([loadGames(), loadAssets()]);
+    }
+
+    loadUserBtn.addEventListener("click", loadAllUserData);
+    userIdInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        loadAllUserData();
+      }
+    });
 
     uploadBtn.addEventListener("click", async () => {
       const file = assetInput.files[0];
@@ -186,10 +237,8 @@
       }
     });
 
-    refreshBtn.addEventListener("click", loadAssets);
-
-    // Load default user's assets on page load
-    loadAssets();
+    // Load default user's games and assets on page load
+    loadAllUserData();
   </script>
 </body>
 </html>
