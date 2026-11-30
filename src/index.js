@@ -8,7 +8,7 @@ export default {
         const rawUserId = String(url.searchParams.get("userId") || "guest");
         const safeUserId = rawUserId.replace(/[^a-zA-Z0-9_-]/g, "_") || "guest";
 
-        const owner = env.GITHUB_OWNER || "FreddieCheung";
+        const owner = env.GITHUB_OWNER || "SauceExplosion";
         const repo = env.GITHUB_REPO || "Testing";
         const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/User/${encodeURIComponent(safeUserId)}`;
 
