@@ -182,7 +182,7 @@ async function listGames(user, env) {
 }
 
 async function listAssets(user, env) {
-  const prefix = `users/${user.folder}/`;
+  const prefix = `user/${user.folder}/assets/`;
   const listed = await env.ASSETS_BUCKET.list({ prefix });
   const assets = listed.objects.map((obj) => ({
     key: obj.key,
@@ -205,7 +205,7 @@ async function uploadAsset(request, user, env) {
   }
 
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const key = `users/${user.folder}/${Date.now()}-${safeName}`;
+  const key = `user/${user.folder}/assets/${safeName}`;
 
   await env.ASSETS_BUCKET.put(key, await file.arrayBuffer(), {
     httpMetadata: { contentType: file.type || "application/octet-stream" }
