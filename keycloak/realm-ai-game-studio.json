@@ -1,0 +1,29 @@
+{
+  "realm": "ai-game-studio",
+  "enabled": true,
+  "registrationAllowed": true,
+  "registrationEmailAsUsername": false,
+  "loginWithEmailAllowed": true,
+  "resetPasswordAllowed": true,
+  "verifyEmail": false,
+  "passwordPolicy": "length(8)",
+  "sslRequired": "none",
+  "clients": [
+    {
+      "clientId": "game-studio-web",
+      "name": "AI Mini-Game Studio Web",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "protocol": "openid-connect",
+      "redirectUris": ["http://localhost:8787/*"],
+      "webOrigins": ["http://localhost:8787"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:8787/*"
+      }
+    }
+  ]
+}

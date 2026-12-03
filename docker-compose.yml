@@ -1,0 +1,15 @@
+# Local Keycloak for development.
+# Start: docker compose up -d
+# Admin console: http://localhost:8080 (admin / admin - change for anything public)
+# The realm "ai-game-studio" is imported from ./keycloak on first start.
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import

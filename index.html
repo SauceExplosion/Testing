@@ -53,7 +53,7 @@
       opacity: 0.5;
       cursor: not-allowed;
     }
-    #status {
+    #status, #authMsg {
       margin-top: 12px;
       font-size: 14px;
       color: #333;
@@ -63,6 +63,13 @@
       font-size: 14px;
       color: #555;
       margin-bottom: 10px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
     }
     ul.asset-list {
       list-style: none;
@@ -85,39 +92,63 @@
   <p>Upload assets, generate games with AI, and publish them to the cloud.</p>
 
   <div class="card">
-    <h2>User Workspace</h2>
-    <div class="field">
-      <label for="userIdInput">User ID (optional, defaults to "guest")</label>
-      <input type="text" id="userIdInput" placeholder="e.g. User-1" />
+    <div class="row">
+      <div id="whoEl" class="meta"></div>
+      <div>
+        <button type="button" id="loginBtn">Log in</button>
+        <button type="button" id="registerBtn" class="secondary">Register</button>
+        <button type="button" id="logoutBtn" class="secondary">Log out</button>
+      </div>
     </div>
-    <button type="button" id="loadUserBtn">Load Games &amp; Assets</button>
+    <div id="authMsg"></div>
   </div>
 
-  <div class="card">
-    <h2>Published Games</h2>
-    <div id="gamesMeta" class="meta"></div>
-    <div id="gamesList"></div>
-  </div>
-
-  <div class="card">
-    <h2>Upload Asset to R2</h2>
-    <div class="field">
-      <label for="assetInput">Select Asset File</label>
-      <input type="file" id="assetInput" />
+  <div id="appArea" hidden>
+    <div class="card">
+      <div class="row">
+        <h2 style="margin: 0;">Published Games</h2>
+        <button type="button" id="refreshBtn" class="secondary">Refresh</button>
+      </div>
+      <div id="gamesMeta" class="meta"></div>
+      <div id="gamesList"></div>
     </div>
-    <button type="button" id="uploadBtn">Upload</button>
-    <div id="status"></div>
-  </div>
 
-  <div class="card">
-    <h2>Uploaded Assets</h2>
-    <div id="assetsMeta" class="meta"></div>
-    <ul class="asset-list" id="assetList"></ul>
+    <div class="card">
+      <h2>Upload Asset to R2</h2>
+      <div class="field">
+        <label for="assetInput">Select Asset File</label>
+        <input type="file" id="assetInput" />
+      </div>
+      <button type="button" id="uploadBtn">Upload</button>
+      <div id="status"></div>
+    </div>
+
+    <div class="card">
+      <h2>Uploaded Assets</h2>
+      <div id="assetsMeta" class="meta"></div>
+      <ul class="asset-list" id="assetList"></ul>
+    </div>
   </div>
 
   <script>
-    const userIdInput = document.getElementById("userIdInput");
-    const loadUserBtn = document.getElementById("loadUserBtn");
+    // Keycloak settings. Change issuer when Keycloak is exposed publicly.
+    const KC = {
+      issuer: "http://localhost:8080/realms/ai-game-studio",
+      clientId: "game-studio-web"
+    };
+    const REDIRECT_URI = window.location.origin + "/";
+
+    // Access token is kept in memory only (not localStorage).
+    let accessToken = null;
+    let currentUsername = null;
+
+    const loginBtn = document.getElementById("loginBtn");
+    const registerBtn = document.getElementById("registerBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
+    const whoEl = document.getElementById("whoEl");
+    const authMsgEl = document.getElementById("authMsg");
+    const appArea = document.getElementById("appArea");
+    const refreshBtn = document.getElementById("refreshBtn");
     const gamesMetaEl = document.getElementById("gamesMeta");
     const gamesListEl = document.getElementById("gamesList");
     const assetInput = document.getElementById("assetInput");
@@ -126,26 +157,142 @@
     const assetsMetaEl = document.getElementById("assetsMeta");
     const assetListEl = document.getElementById("assetList");
 
-    function getCurrentUserId() {
-      return userIdInput.value.trim() || "guest";
+    // ---------- Helpers ----------
+
+    function base64url(bytes) {
+      let s = "";
+      for (const b of bytes) s += String.fromCharCode(b);
+      return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     }
 
+    function randomString(byteCount) {
+      const arr = new Uint8Array(byteCount);
+      crypto.getRandomValues(arr);
+      return base64url(arr);
+    }
+
+    async function sha256Base64url(text) {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+      return base64url(new Uint8Array(digest));
+    }
+
+    function decodeJwtPayload(token) {
+      const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      const padded = part + "=".repeat((4 - (part.length % 4)) % 4);
+      const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+      return JSON.parse(new TextDecoder().decode(bytes));
+    }
+
+    function authHeaders(extra = {}) {
+      return { ...extra, Authorization: `Bearer ${accessToken}` };
+    }
+
+    function setAuthMessage(text) {
+      authMsgEl.textContent = text || "";
+    }
+
+    // ---------- OIDC (Authorization Code + PKCE) ----------
+
+    async function startAuth(kind) {
+      const verifier = randomString(48);
+      const state = randomString(16);
+      sessionStorage.setItem("pkce", JSON.stringify({ verifier, state }));
+
+      const endpoint = kind === "register" ? "registrations" : "auth";
+      const url = new URL(`${KC.issuer}/protocol/openid-connect/${endpoint}`);
+      url.searchParams.set("client_id", KC.clientId);
+      url.searchParams.set("redirect_uri", REDIRECT_URI);
+      url.searchParams.set("response_type", "code");
+      url.searchParams.set("scope", "openid profile email");
+      url.searchParams.set("state", state);
+      url.searchParams.set("code_challenge", await sha256Base64url(verifier));
+      url.searchParams.set("code_challenge_method", "S256");
+      window.location.href = url.toString();
+    }
+
+    // Returns true if this page load was a return from Keycloak with a code.
+    async function handleCallback() {
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get("code");
+      const error = params.get("error");
+      if (!code && !error) return false;
+
+      const saved = JSON.parse(sessionStorage.getItem("pkce") || "null");
+      sessionStorage.removeItem("pkce");
+      history.replaceState({}, "", window.location.pathname);
+
+      if (error) throw new Error(params.get("error_description") || error);
+      if (!saved || saved.state !== params.get("state")) {
+        throw new Error("Login state mismatch. Please try again.");
+      }
+
+      const body = new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: KC.clientId,
+        code,
+        redirect_uri: REDIRECT_URI,
+        code_verifier: saved.verifier
+      });
+      const res = await fetch(`${KC.issuer}/protocol/openid-connect/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error_description || "Token exchange failed");
+
+      accessToken = data.access_token;
+      return true;
+    }
+
+    // Tell the Worker about the token so it sets the cookie used by /play game pages.
+    async function establishSession() {
+      const res = await fetch("/api/session", {
+        method: "POST",
+        headers: authHeaders()
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not start session");
+      currentUsername = data.username;
+    }
+
+    function logout() {
+      accessToken = null;
+      currentUsername = null;
+      fetch("/api/session", { method: "DELETE" }).finally(() => {
+        const url = new URL(`${KC.issuer}/protocol/openid-connect/logout`);
+        url.searchParams.set("client_id", KC.clientId);
+        url.searchParams.set("post_logout_redirect_uri", REDIRECT_URI);
+        window.location.href = url.toString();
+      });
+    }
+
+    // ---------- UI state ----------
+
+    function renderAuthState() {
+      const loggedIn = !!accessToken;
+      loginBtn.hidden = loggedIn;
+      registerBtn.hidden = loggedIn;
+      logoutBtn.hidden = !loggedIn;
+      appArea.hidden = !loggedIn;
+      whoEl.textContent = loggedIn ? `Logged in as: ${currentUsername}` : "Not logged in";
+    }
+
+    // ---------- Data ----------
+
     async function loadGames() {
-      const userId = getCurrentUserId();
-      gamesMetaEl.textContent = `Loading games for "${userId}"...`;
+      gamesMetaEl.textContent = "Loading games...";
       gamesListEl.innerHTML = "";
 
       try {
-        const res = await fetch(`/api/games?userId=${encodeURIComponent(userId)}`);
+        const res = await fetch("/api/games", { headers: authHeaders() });
         const data = await res.json();
-        if (!res.ok || !data.ok) {
-          throw new Error(data.error || "Failed to load games");
-        }
+        if (!res.ok || !data.ok) throw new Error(data.error || "Failed to load games");
 
         gamesMetaEl.textContent = `User: ${data.userId} | Total: ${data.count}`;
 
         if (data.games.length === 0) {
-          gamesListEl.innerHTML = `<p style="font-size: 14px; color: #666; margin: 0;">No games found under User/${data.userId}/.</p>`;
+          gamesListEl.innerHTML = `<p style="font-size: 14px; color: #666; margin: 0;">No games found for your account yet.</p>`;
           return;
         }
 
@@ -162,21 +309,18 @@
     }
 
     async function loadAssets() {
-      const userId = getCurrentUserId();
-      assetsMetaEl.textContent = `Loading assets for "${userId}"...`;
+      assetsMetaEl.textContent = "Loading assets...";
       assetListEl.innerHTML = "";
 
       try {
-        const res = await fetch(`/api/assets?userId=${encodeURIComponent(userId)}`);
+        const res = await fetch("/api/assets", { headers: authHeaders() });
         const data = await res.json();
-        if (!res.ok || !data.ok) {
-          throw new Error(data.error || "Failed to load assets");
-        }
+        if (!res.ok || !data.ok) throw new Error(data.error || "Failed to load assets");
 
         assetsMetaEl.textContent = `User: ${data.userId} | Total: ${data.count}`;
 
         if (data.assets.length === 0) {
-          assetListEl.innerHTML = "<li>No assets found for this user.</li>";
+          assetListEl.innerHTML = "<li>No assets found for your account.</li>";
           return;
         }
 
@@ -194,12 +338,12 @@
       await Promise.all([loadGames(), loadAssets()]);
     }
 
-    loadUserBtn.addEventListener("click", loadAllUserData);
-    userIdInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        loadAllUserData();
-      }
-    });
+    // ---------- Events ----------
+
+    loginBtn.addEventListener("click", () => startAuth("login"));
+    registerBtn.addEventListener("click", () => startAuth("register"));
+    logoutBtn.addEventListener("click", logout);
+    refreshBtn.addEventListener("click", loadAllUserData);
 
     uploadBtn.addEventListener("click", async () => {
       const file = assetInput.files[0];
@@ -208,24 +352,21 @@
         return;
       }
 
-      const userId = getCurrentUserId();
       uploadBtn.disabled = true;
       statusEl.textContent = "Uploading...";
 
       try {
         const formData = new FormData();
-        formData.append("userId", userId);
         formData.append("file", file);
 
         const res = await fetch("/api/upload", {
           method: "POST",
+          headers: authHeaders(),
           body: formData
         });
 
         const data = await res.json();
-        if (!res.ok || !data.ok) {
-          throw new Error(data.error || "Upload failed");
-        }
+        if (!res.ok || !data.ok) throw new Error(data.error || "Upload failed");
 
         statusEl.innerHTML = `Uploaded successfully! Asset URL: <code>${data.url}</code>`;
         assetInput.value = "";
@@ -237,8 +378,26 @@
       }
     });
 
-    // Load default user's games and assets on page load
-    loadAllUserData();
+    // ---------- Init ----------
+
+    async function init() {
+      try {
+        const returned = await handleCallback();
+        if (returned) {
+          const claims = decodeJwtPayload(accessToken);
+          currentUsername = claims.preferred_username;
+          await establishSession();
+        }
+      } catch (err) {
+        accessToken = null;
+        setAuthMessage("Login failed: " + err.message);
+      }
+
+      renderAuthState();
+      if (accessToken) await loadAllUserData();
+    }
+
+    init();
   </script>
 </body>
 </html>
