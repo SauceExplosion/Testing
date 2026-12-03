@@ -9,7 +9,7 @@
   },
   "vars": {
     // Local Keycloak for now. Change to the public URL when Keycloak is exposed (Cloudflare Tunnel or VM).
-    "KEYCLOAK_ISSUER": "http://localhost:8080/realms/ai-game-studio",
+    "KEYCLOAK_ISSUER": "https://rocks-ide-kinds-june.trycloudflare.com/realms/ai-game-studio",
     "KEYCLOAK_CLIENT_ID": "game-studio-web"
   },
   "r2_buckets": [

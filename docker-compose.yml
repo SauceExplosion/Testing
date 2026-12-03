@@ -2,6 +2,7 @@
 # Start: docker compose up -d
 # Admin console: http://localhost:8080 (admin / admin - change for anything public)
 # The realm "ai-game-studio" is imported from ./keycloak on first start.
+# KC_HOSTNAME_URL must match the public tunnel address. Update it when the tunnel address changes.
 services:
   keycloak:
     image: quay.io/keycloak/keycloak:26.0
@@ -9,6 +10,8 @@ services:
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HOSTNAME_URL: https://rocks-ide-kinds-june.trycloudflare.com
+      KC_PROXY_HEADERS: xforwarded
     ports:
       - "8080:8080"
     volumes:
