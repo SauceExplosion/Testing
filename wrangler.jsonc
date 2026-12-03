@@ -15,7 +15,7 @@
   "r2_buckets": [
     {
       "binding": "ASSETS_BUCKET",
-      "bucket_name": "game-assets"
+      "bucket_name": "cave-os"
     }
   ]
 }
