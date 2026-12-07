@@ -110,6 +110,9 @@
 
     // In-memory chat per game (user/assistant text only). Tool calls stay on the server.
     const chats = {};
+    // Per-game tool-call conversation sent back to the server on each step.
+    const agentMsgs = {};
+    const MAX_AGENT_STEPS = 15;
 
     // MiniMax key lives only in this browser's localStorage. It is sent per chat request.
     const KEY_STORAGE = "minimaxKey";
@@ -214,6 +217,31 @@
       updateComposer();
     }
 
+    // One model step per request. Retry once only on a network drop (fetch throws TypeError).
+    async function callAgentStep(game, convo) {
+      const headers = { "Content-Type": "application/json" };
+      const key = getMiniMaxKey();
+      if (key) headers["X-MiniMax-Key"] = key;
+      let lastErr;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetch("/api/agent/step", {
+            method: "POST",
+            headers: authHeaders(headers),
+            body: JSON.stringify({ gameName: game, messages: convo })
+          });
+          const data = await res.json().catch(() => ({ error: "伺服器錯誤 " + res.status }));
+          if (!res.ok || !data.ok) throw new Error(data.error || "AI 請求失敗");
+          return data;
+        } catch (err) {
+          lastErr = err;
+          if (!(err instanceof TypeError)) break;
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
+      throw lastErr;
+    }
+
     async function sendMessage() {
       if (!currentGame || busyFlag) return;
       const text = textEl.value.trim();
@@ -227,21 +255,31 @@
       setBusy(true);
       statusEl.textContent = "AI 處理中…";
       try {
-        const history = list.map((m) => ({ role: m.role, content: m.content }));
-        const headers = { "Content-Type": "application/json" };
-        const key = getMiniMaxKey();
-        if (key) headers["X-MiniMax-Key"] = key;
-        const res = await fetch("/api/agent/chat", {
-          method: "POST",
-          headers: authHeaders(headers),
-          body: JSON.stringify({ gameName: game, messages: history })
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || "AI 請求失敗");
-        list.push({ role: "assistant", content: data.reply || "（沒有回覆）" });
-        if (data.edited && data.edited.length) {
-          statusEl.textContent = "已修改：" + data.edited.join("、");
-          if (currentGame === game) frame.src = data.previewUrl + "?t=" + Date.now();
+        // Full tool-call conversation for this game. The server returns it updated after each step.
+        let convo = (agentMsgs[game] = agentMsgs[game] || []);
+        convo.push({ role: "user", content: text });
+        const edited = new Set();
+        let previewUrl = "";
+        let finished = false;
+
+        for (let step = 1; step <= MAX_AGENT_STEPS; step++) {
+          statusEl.textContent = "AI 處理中…（第 " + step + " 步）";
+          const data = await callAgentStep(game, convo);
+          convo = agentMsgs[game] = data.messages;
+          previewUrl = data.previewUrl || previewUrl;
+          (data.edited || []).forEach((f) => edited.add(f));
+          if (data.done) {
+            list.push({ role: "assistant", content: data.reply || "（沒有回覆）" });
+            finished = true;
+            break;
+          }
+        }
+
+        if (!finished) list.push({ role: "assistant", content: "已達步數上限，請把需求拆小一點再試一次。" });
+
+        if (edited.size) {
+          statusEl.textContent = "已修改：" + [...edited].join("、");
+          if (currentGame === game && previewUrl) frame.src = previewUrl + "?t=" + Date.now();
         } else {
           statusEl.textContent = "這一輪沒有改檔案。";
         }
@@ -394,6 +432,7 @@
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "捨棄失敗");
         delete chats[data.game];
+        delete agentMsgs[data.game];
         showList();
         await loadGames();
         listStatusEl.textContent = "已捨棄草稿：" + data.game;

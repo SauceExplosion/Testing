@@ -671,12 +671,15 @@ async function callMiniMax(env, messages, apiKey) {
       messages,
       tools: AGENT_TOOLS,
       temperature: 1
-    })
+    }),
+    signal: AbortSignal.timeout(AGENT_STEP_TIMEOUT_MS)
   });
   const data = await res.json().catch(() => ({}));
   const apiMsg = data?.base_resp?.status_msg;
   if (!res.ok || (data?.base_resp && data.base_resp.status_code !== 0)) {
-    throw new Error(`MiniMax error ${res.status}: ${data?.error?.message || apiMsg || "request failed"}`);
+    const err = new Error(`MiniMax error ${res.status}: ${data?.error?.message || apiMsg || "request failed"}`);
+    err.status = res.status;
+    throw err;
   }
   const msg = data.choices?.[0]?.message;
   if (!msg) throw new Error("MiniMax returned no message");
@@ -762,6 +765,100 @@ async function handleAgentChat(request, user, env) {
   });
 }
 
+// ---------- Agent, one model step per request ----------
+// The browser loops: it sends the conversation, the Worker does ONE MiniMax call
+// (plus any tool calls it returned), and sends the updated conversation back.
+// This keeps each request short so it cannot time out.
+
+const AGENT_STEP_TIMEOUT_MS = 90 * 1000;
+const AGENT_STEP_MAX_MESSAGES = 120;
+const AGENT_STEP_ROLES = new Set(["user", "assistant", "tool"]);
+
+async function callMiniMaxWithRetry(env, messages, apiKey) {
+  try {
+    return await callMiniMax(env, messages, apiKey);
+  } catch (err) {
+    const retryable =
+      err.name === "TimeoutError" || err.name === "AbortError" || [500, 502, 503, 504, 524].includes(err.status);
+    if (!retryable) throw err;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    return callMiniMax(env, messages, apiKey);
+  }
+}
+
+// Keep only the fields we need. Returns null if the conversation is invalid.
+function cleanConversation(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > AGENT_STEP_MAX_MESSAGES) return null;
+  const out = [];
+  for (const m of raw) {
+    if (!m || !AGENT_STEP_ROLES.has(m.role)) return null;
+    const item = { role: m.role, content: typeof m.content === "string" ? m.content : "" };
+    if (Array.isArray(m.tool_calls) && m.tool_calls.length) item.tool_calls = m.tool_calls;
+    if (typeof m.tool_call_id === "string") item.tool_call_id = m.tool_call_id;
+    out.push(item);
+  }
+  if (out[out.length - 1].role === "assistant") return null;
+  return out;
+}
+
+async function handleAgentStep(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const game = sanitize(body.gameName);
+  if (!game) return json({ error: "gameName is required" }, 400);
+
+  const draft = draftPrefix(user.folder, game);
+  if (!(await prefixHasFiles(env.ASSETS_BUCKET, draft))) {
+    return json({ error: `Draft not found: ${game}. Open the draft first.` }, 404);
+  }
+
+  const convo = cleanConversation(body.messages);
+  if (!convo) return json({ error: "Invalid or too long conversation" }, 400);
+
+  const headerKey = (request.headers.get("X-MiniMax-Key") || "").trim();
+  if (headerKey.length > 300 || /\s/.test(headerKey)) {
+    return json({ error: "MiniMax key looks invalid" }, 400);
+  }
+  const apiKey = headerKey || env.MINIMAX_API_KEY;
+
+  const ctx = { bucket: env.ASSETS_BUCKET, draft, edited: new Set() };
+  const messages = [
+    { role: "system", content: `${AGENT_SYSTEM_PROMPT}\nGame folder: ${game}` },
+    ...convo
+  ];
+
+  const msg = await callMiniMaxWithRetry(env, messages, apiKey);
+  const entry = { role: "assistant", content: msg.content || "" };
+  if (msg.tool_calls?.length) entry.tool_calls = msg.tool_calls;
+  convo.push(entry);
+
+  const done = !msg.tool_calls?.length;
+  if (!done) {
+    for (let i = 0; i < msg.tool_calls.length; i++) {
+      const call = msg.tool_calls[i];
+      let result;
+      try {
+        result = await runAgentTool(call.function?.name, parseToolArgs(call.function?.arguments), ctx);
+      } catch (err) {
+        result = `Tool error: ${err.message}`;
+      }
+      convo.push({
+        role: "tool",
+        tool_call_id: call.id || `call_${i}`,
+        content: String(result).slice(0, AGENT_MAX_TOOL_RESULT)
+      });
+    }
+  }
+
+  return json({
+    ok: true,
+    done,
+    reply: done ? stripThink(msg.content) : "",
+    messages: convo,
+    edited: [...ctx.edited],
+    ...draftUrls(user.folder, game)
+  });
+}
+
 // ---------- Router ----------
 
 async function route(request, env) {
@@ -799,8 +896,8 @@ async function route(request, env) {
     return discardDraft(request, await requireUser(request, env, "bearer"), env);
   }
 
-  if (pathname === "/api/agent/chat" && method === "POST") {
-    return handleAgentChat(request, await requireUser(request, env, "bearer"), env);
+  if (pathname === "/api/agent/step" && method === "POST") {
+    return handleAgentStep(request, await requireUser(request, env, "bearer"), env);
   }
 
   if (pathname === "/api/assets" && method === "GET") {
