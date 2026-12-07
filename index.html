@@ -147,8 +147,6 @@
     const registerBtn = document.getElementById("registerBtn");
     const logoutBtn = document.getElementById("logoutBtn");
     const harnessBtn = document.getElementById("harnessBtn");
-    // Local harness page (Python server on this PC). Token is handed over in the URL fragment.
-    const HARNESS_URL = "http://127.0.0.1:8766/";
     const whoEl = document.getElementById("whoEl");
     const authMsgEl = document.getElementById("authMsg");
     const appArea = document.getElementById("appArea");
@@ -349,11 +347,9 @@
     registerBtn.addEventListener("click", () => startAuth("register"));
     logoutBtn.addEventListener("click", logout);
     harnessBtn.addEventListener("click", () => {
-      const params = new URLSearchParams({
-        access_token: accessToken,
-        return: window.location.origin + "/"
-      });
-      window.open(HARNESS_URL + "#" + params.toString(), "_blank");
+      // Same tab. The harness page reads and clears this token straight away.
+      sessionStorage.setItem("kcToken", accessToken);
+      window.location.href = "/harness.html";
     });
     refreshBtn.addEventListener("click", loadAllUserData);
 
