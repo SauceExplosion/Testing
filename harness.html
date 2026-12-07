@@ -69,6 +69,10 @@
         <strong>我的專案</strong>
         <button type="button" id="refreshListBtn">重新整理列表</button>
       </header>
+      <div style="display: flex; gap: 6px; padding: 8px 12px; align-items: center;">
+        <input id="newName" placeholder="新專案名稱（例如 video_player）" style="flex: 1; padding: 6px 8px; font: inherit;" />
+        <button type="button" id="createBtn">建立空白專案</button>
+      </div>
       <div id="listStatus" class="status-line" style="padding: 8px 12px; color: #555; font-size: 13px;"></div>
       <ul class="game-list" id="gameList"></ul>
     </div>
@@ -327,6 +331,31 @@
     });
 
     refreshListBtn.addEventListener("click", loadGames);
+
+    // Create a blank project (one empty index.html), then open it as a draft.
+    document.getElementById("createBtn").addEventListener("click", async () => {
+      const input = document.getElementById("newName");
+      const name = input.value.trim();
+      if (!name) {
+        listStatusEl.textContent = "請先輸入專案名稱。";
+        return;
+      }
+      listStatusEl.textContent = "建立中…";
+      try {
+        const res = await fetch("/api/games/create", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ gameName: name })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "建立失敗");
+        input.value = "";
+        await loadGames();
+        await openGame(data.game);
+      } catch (err) {
+        listStatusEl.textContent = "錯誤：" + err.message;
+      }
+    });
 
     applyBtn.addEventListener("click", async () => {
       if (!currentGame) return;

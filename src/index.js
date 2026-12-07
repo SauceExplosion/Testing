@@ -404,6 +404,29 @@ async function discardDraft(request, user, env) {
   });
 }
 
+// Creates a truly empty project: one blank index.html. Nothing else is assumed (game, video, etc.).
+async function createEmptyGame(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const game = sanitize(body.gameName).slice(0, 64);
+  if (!game) return json({ error: "Project name is required" }, 400);
+
+  const base = projectPrefix(user.folder, game);
+  if (await prefixHasFiles(env.ASSETS_BUCKET, base)) {
+    return json({ error: `Project already exists: ${game}` }, 409);
+  }
+
+  await env.ASSETS_BUCKET.put(base + "index.html", "", {
+    httpMetadata: { contentType: MIME_TYPES.html }
+  });
+
+  return json({
+    ok: true,
+    userId: user.folder,
+    game,
+    ...draftUrls(user.folder, game)
+  }, 201);
+}
+
 async function serveGameFiles(request, env, { pathPrefix, r2Kind }) {
   const user = await requireUser(request, env, "cookie");
   const url = new URL(request.url);
@@ -754,6 +777,10 @@ async function route(request, env) {
 
   if (pathname === "/api/games/upload" && method === "POST") {
     return uploadGame(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/games/create" && method === "POST") {
+    return createEmptyGame(request, await requireUser(request, env, "bearer"), env);
   }
 
   if (pathname === "/api/drafts/open" && method === "POST") {
