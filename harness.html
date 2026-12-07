@@ -275,7 +275,14 @@
           }
         }
 
-        if (!finished) list.push({ role: "assistant", content: "已達步數上限，請把需求拆小一點再試一次。" });
+        if (!finished) {
+          list.push({
+            role: "assistant",
+            content: edited.size
+              ? "AI 已儲存修改，但沒有回報完成（達到步數上限）。請看預覽；如果還有問題，直接說明要修正的地方。"
+              : "已達步數上限，沒有儲存任何修改。請把需求拆小一點再試一次。"
+          });
+        }
 
         if (edited.size) {
           statusEl.textContent = "已修改：" + [...edited].join("、");
