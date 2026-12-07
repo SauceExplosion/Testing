@@ -10,7 +10,7 @@ services:
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
-      KC_HOSTNAME_URL: https://rocks-ide-kinds-june.trycloudflare.com
+      KC_HOSTNAME_URL: https://capability-international-atomic-sorted.trycloudflare.com
       KC_PROXY_HEADERS: xforwarded
     ports:
       - "8080:8080"

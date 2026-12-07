@@ -18,11 +18,11 @@
       "directAccessGrantsEnabled": false,
       "implicitFlowEnabled": false,
       "protocol": "openid-connect",
-      "redirectUris": ["http://localhost:8787/*", "https://testing.1054795.workers.dev/*"],
-      "webOrigins": ["http://localhost:8787", "https://testing.1054795.workers.dev"],
+      "redirectUris": ["http://localhost:8787/*", "https://testing.1054795.workers.dev/*", "http://127.0.0.1:8766/*"],
+      "webOrigins": ["http://localhost:8787", "https://testing.1054795.workers.dev", "http://127.0.0.1:8766"],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:8787/*##https://testing.1054795.workers.dev/*"
+        "post.logout.redirect.uris": "http://localhost:8787/*##https://testing.1054795.workers.dev/*##http://127.0.0.1:8766/*"
       }
     }
   ]
