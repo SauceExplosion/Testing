@@ -438,6 +438,303 @@ async function serveGameFiles(request, env, { pathPrefix, r2Kind }) {
   return new Response(object.body, { headers });
 }
 
+// ---------- Agent (MiniMax, edits draft files only) ----------
+
+const AGENT_MAX_STEPS = 12;
+const AGENT_MAX_FILE_BYTES = 1024 * 1024;
+const AGENT_MAX_HISTORY = 20;
+const AGENT_MAX_TOOL_RESULT = 20000;
+const MINIMAX_DEFAULT_BASE = "https://api.minimax.io/v1";
+const MINIMAX_DEFAULT_MODEL = "MiniMax-M4";
+
+const AGENT_SYSTEM_PROMPT = [
+  "You are the editing assistant for a browser mini-game studio.",
+  "The game is plain HTML/JS/CSS in one folder; index.html is the entry point.",
+  "You can only read and change files in the user's draft folder, using the provided tools. You cannot run code or commands.",
+  "Read a file before changing it. Make the smallest change that satisfies the request. Prefer replace_in_file for small edits.",
+  "If a tool result contains a Warning, check the code and fix it.",
+  "When done, briefly tell the user what you changed. Reply in the same language the user writes in."
+].join("\n");
+
+const AGENT_TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "list_files",
+      description: "List all files in the draft game folder.",
+      parameters: { type: "object", properties: {} }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_file",
+      description: "Read one draft file as text.",
+      parameters: {
+        type: "object",
+        properties: { path: { type: "string", description: "Relative path, e.g. index.html" } },
+        required: ["path"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "replace_in_file",
+      description:
+        "Replace one exact occurrence of old_string with new_string in a draft file. old_string must match exactly once; include enough context.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          old_string: { type: "string" },
+          new_string: { type: "string" }
+        },
+        required: ["path", "old_string", "new_string"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "write_file",
+      description:
+        "Create a new draft file or fully overwrite one. For small edits to an existing file use replace_in_file instead.",
+      parameters: {
+        type: "object",
+        properties: { path: { type: "string" }, content: { type: "string" } },
+        required: ["path", "content"]
+      }
+    }
+  }
+];
+
+function stripThink(text) {
+  return String(text || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+}
+
+function parseToolArgs(raw) {
+  try {
+    return JSON.parse(raw || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+// Rough bracket-balance check. Skips strings, comments and template text.
+// It can miss issues or flag valid code in rare cases, so it is only a warning for the model.
+function bracketIssues(code, label) {
+  const pairs = { ")": "(", "}": "{", "]": "[" };
+  const stack = [];
+  let quote = null;
+  let i = 0;
+  while (i < code.length) {
+    const c = code[i];
+    const n = code[i + 1];
+    if (quote) {
+      if (c === "\\") i += 2;
+      else {
+        if (c === quote) quote = null;
+        i += 1;
+      }
+      continue;
+    }
+    if (c === "/" && n === "/") {
+      const end = code.indexOf("\n", i);
+      i = end < 0 ? code.length : end;
+      continue;
+    }
+    if (c === "/" && n === "*") {
+      const end = code.indexOf("*/", i + 2);
+      i = end < 0 ? code.length : end + 2;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "(" || c === "{" || c === "[") stack.push(c);
+    else if (pairs[c] && stack.pop() !== pairs[c]) return `${label}: possible unmatched "${c}"`;
+    i += 1;
+  }
+  if (stack.length) return `${label}: possible unclosed bracket`;
+  return null;
+}
+
+function syntaxWarnings(rel, content) {
+  const ext = (rel.split(".").pop() || "").toLowerCase();
+  const warnings = [];
+  if (ext === "js" || ext === "mjs") {
+    const issue = bracketIssues(content, rel);
+    if (issue) warnings.push(issue);
+  } else if (ext === "html") {
+    const scripts = content.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi);
+    for (const m of scripts) {
+      const issue = bracketIssues(m[1], `${rel} <script>`);
+      if (issue) warnings.push(issue);
+    }
+  }
+  return warnings;
+}
+
+async function saveAgentFile(ctx, rel, key, content) {
+  if (content.length > AGENT_MAX_FILE_BYTES) return "Refused: file would be larger than 1 MB.";
+  const ext = (rel.split(".").pop() || "").toLowerCase();
+  await ctx.bucket.put(key, content, {
+    httpMetadata: { contentType: MIME_TYPES[ext] || "text/plain; charset=utf-8" }
+  });
+  ctx.edited.add(rel);
+  const warnings = syntaxWarnings(rel, content);
+  return warnings.length ? `Saved ${rel}. Warning: ${warnings.join("; ")}` : `Saved ${rel}.`;
+}
+
+async function readDraftText(ctx, rawPath) {
+  const rel = safeRelativePath(rawPath);
+  if (!rel) throw new Error(`Unsafe path: ${rawPath}`);
+  const key = ctx.draft + rel;
+  const obj = await ctx.bucket.get(key);
+  return { rel, key, text: obj ? await obj.text() : null };
+}
+
+async function runAgentTool(name, args, ctx) {
+  if (name === "list_files") {
+    const keys = await listAllKeys(ctx.bucket, ctx.draft);
+    return JSON.stringify(keys.map((k) => k.slice(ctx.draft.length)));
+  }
+
+  if (name === "read_file") {
+    const { rel, text } = await readDraftText(ctx, args.path);
+    if (text === null) return `Not found: ${rel}`;
+    return text.length > AGENT_MAX_TOOL_RESULT ? text.slice(0, AGENT_MAX_TOOL_RESULT) + "\n...[truncated]" : text;
+  }
+
+  if (name === "replace_in_file") {
+    const { rel, key, text } = await readDraftText(ctx, args.path);
+    const oldStr = String(args.old_string ?? "");
+    const newStr = String(args.new_string ?? "");
+    if (text === null) return `Not found: ${rel}`;
+    if (!oldStr) return "old_string must not be empty.";
+    const count = text.split(oldStr).length - 1;
+    if (count !== 1) {
+      return `old_string matched ${count} times in ${rel}; it must match exactly once. Include more surrounding context.`;
+    }
+    return saveAgentFile(ctx, rel, key, text.replace(oldStr, () => newStr));
+  }
+
+  if (name === "write_file") {
+    const { rel, key, text: prev } = await readDraftText(ctx, args.path);
+    const content = String(args.content ?? "");
+    if (prev !== null && prev.length > 2000 && content.length < prev.length * 0.5) {
+      return `Refused: new content is under half the size of ${rel}. Use replace_in_file for small edits.`;
+    }
+    return saveAgentFile(ctx, rel, key, content);
+  }
+
+  return `Unknown tool: ${name}`;
+}
+
+async function callMiniMax(env, messages, apiKey) {
+  if (!apiKey) throw new Error("MINIMAX_API_KEY is not set on the Worker");
+  const base = (env.MINIMAX_BASE_URL || MINIMAX_DEFAULT_BASE).replace(/\/$/, "");
+  const res = await fetch(`${base}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: env.MINIMAX_MODEL || MINIMAX_DEFAULT_MODEL,
+      messages,
+      tools: AGENT_TOOLS,
+      temperature: 1
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  const apiMsg = data?.base_resp?.status_msg;
+  if (!res.ok || (data?.base_resp && data.base_resp.status_code !== 0)) {
+    throw new Error(`MiniMax error ${res.status}: ${data?.error?.message || apiMsg || "request failed"}`);
+  }
+  const msg = data.choices?.[0]?.message;
+  if (!msg) throw new Error("MiniMax returned no message");
+  return msg;
+}
+
+async function handleAgentChat(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const game = sanitize(body.gameName);
+  if (!game) return json({ error: "gameName is required" }, 400);
+
+  const draft = draftPrefix(user.folder, game);
+  if (!(await prefixHasFiles(env.ASSETS_BUCKET, draft))) {
+    return json({ error: `Draft not found: ${game}. Open the draft first.` }, 404);
+  }
+
+  const history = (Array.isArray(body.messages) ? body.messages : [])
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+    .slice(-AGENT_MAX_HISTORY);
+  if (history.length === 0 || history[history.length - 1].role !== "user") {
+    return json({ error: "Send a user message" }, 400);
+  }
+
+  // Per-browser key from the X-MiniMax-Key header wins; otherwise use the Worker secret.
+  // The key is only used for this request and is never stored or logged.
+  const headerKey = (request.headers.get("X-MiniMax-Key") || "").trim();
+  if (headerKey.length > 300 || /\s/.test(headerKey)) {
+    return json({ error: "MiniMax key looks invalid" }, 400);
+  }
+  const apiKey = headerKey || env.MINIMAX_API_KEY;
+
+  const ctx = { bucket: env.ASSETS_BUCKET, draft, edited: new Set() };
+  const messages = [
+    { role: "system", content: `${AGENT_SYSTEM_PROMPT}\nGame folder: ${game}` },
+    ...history
+  ];
+
+  let reply = "";
+  let finished = false;
+  let steps = 0;
+  for (let step = 1; step <= AGENT_MAX_STEPS && !finished; step++) {
+    steps = step;
+    const msg = await callMiniMax(env, messages, apiKey);
+    const entry = { role: "assistant", content: msg.content || "" };
+    if (msg.tool_calls?.length) entry.tool_calls = msg.tool_calls;
+    messages.push(entry);
+
+    if (!msg.tool_calls?.length) {
+      reply = stripThink(msg.content);
+      finished = true;
+      break;
+    }
+
+    for (let i = 0; i < msg.tool_calls.length; i++) {
+      const call = msg.tool_calls[i];
+      let result;
+      try {
+        result = await runAgentTool(call.function?.name, parseToolArgs(call.function?.arguments), ctx);
+      } catch (err) {
+        result = `Tool error: ${err.message}`;
+      }
+      messages.push({
+        role: "tool",
+        tool_call_id: call.id || `call_${step}_${i}`,
+        content: String(result).slice(0, AGENT_MAX_TOOL_RESULT)
+      });
+    }
+  }
+
+  if (!finished) {
+    reply = "已達單次操作步數上限，請把需求拆小一點再試一次。";
+  }
+
+  return json({
+    ok: true,
+    userId: user.folder,
+    game,
+    reply,
+    edited: [...ctx.edited],
+    steps,
+    stopped: finished ? "done" : "step_limit",
+    ...draftUrls(user.folder, game)
+  });
+}
+
 // ---------- Router ----------
 
 async function route(request, env) {
@@ -469,6 +766,10 @@ async function route(request, env) {
 
   if (pathname === "/api/drafts/discard" && method === "POST") {
     return discardDraft(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/agent/chat" && method === "POST") {
+    return handleAgentChat(request, await requireUser(request, env, "bearer"), env);
   }
 
   if (pathname === "/api/assets" && method === "GET") {

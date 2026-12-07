@@ -14,8 +14,15 @@
     a.back { color: #111; text-decoration: none; }
     button, select { font: inherit; padding: 6px 10px; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #keyBar { display: flex; gap: 6px; align-items: center; padding: 8px 10px; border-bottom: 1px solid #eee; font-size: 13px; }
+    #keyBar input { flex: 1; min-width: 0; padding: 6px 8px; font: inherit; }
+    #keyState { color: #555; white-space: nowrap; }
     #notice { margin: 12px; padding: 10px; border-radius: 8px; background: #fff7e0; color: #6b5300; font-size: 13px; }
     #log { flex: 1; overflow: auto; padding: 12px; color: #666; }
+    .msg { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; white-space: pre-wrap; word-break: break-word; }
+    .msg.user { background: #eef3ff; color: #111; margin-left: 20px; }
+    .msg.assistant { background: #f4f4f5; color: #111; margin-right: 20px; }
+    .msg.error { background: #fde8e8; color: #7a1c1c; }
     form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #eee; }
     textarea { flex: 1; height: 68px; padding: 8px; resize: none; font: inherit; }
     #status { padding: 8px 12px; color: #555; font-size: 13px; }
@@ -42,10 +49,16 @@
       <strong>AI 助手</strong>
       <a class="back" href="/">← 回到平台</a>
     </header>
-    <div id="notice">AI 助手目前尚未接上雲端。輸入已停用。點進專案後才建立草稿；捨棄草稿會刪除草稿並回到專案列表。</div>
+    <div id="keyBar">
+      <input id="keyInput" type="password" placeholder="MiniMax API Key（只存在這個瀏覽器）" autocomplete="off" />
+      <button type="button" id="keySave">儲存</button>
+      <button type="button" id="keyClear">清除</button>
+      <span id="keyState"></span>
+    </div>
+    <div id="notice">請先點進專案開啟草稿，再告訴 AI 要修改什麼。Enter 送出，Shift+Enter 換行。</div>
     <div id="log"></div>
     <form id="composer" onsubmit="return false;">
-      <textarea id="text" placeholder="（已停用）" disabled></textarea>
+      <textarea id="text" placeholder="描述要修改的內容…" disabled></textarea>
       <button type="button" id="send" disabled>送出</button>
     </form>
   </section>
@@ -86,6 +99,48 @@
     const reloadBtn = document.getElementById("reload");
     const backListBtn = document.getElementById("backListBtn");
     const refreshListBtn = document.getElementById("refreshListBtn");
+    const logEl = document.getElementById("log");
+    const textEl = document.getElementById("text");
+    const sendBtn = document.getElementById("send");
+    const noticeEl = document.getElementById("notice");
+
+    // In-memory chat per game (user/assistant text only). Tool calls stay on the server.
+    const chats = {};
+
+    // MiniMax key lives only in this browser's localStorage. It is sent per chat request.
+    const KEY_STORAGE = "minimaxKey";
+    const keyInput = document.getElementById("keyInput");
+    const keyState = document.getElementById("keyState");
+    const keySaveBtn = document.getElementById("keySave");
+    const keyClearBtn = document.getElementById("keyClear");
+
+    function getMiniMaxKey() {
+      return localStorage.getItem(KEY_STORAGE) || "";
+    }
+
+    function renderKeyState() {
+      keyState.textContent = getMiniMaxKey() ? "已儲存" : "未設定";
+    }
+
+    keySaveBtn.addEventListener("click", () => {
+      const value = keyInput.value.trim();
+      if (!value) {
+        statusEl.textContent = "請輸入 API Key";
+        return;
+      }
+      localStorage.setItem(KEY_STORAGE, value);
+      keyInput.value = "";
+      renderKeyState();
+      statusEl.textContent = "已儲存 API Key（只在此瀏覽器）";
+    });
+
+    keyClearBtn.addEventListener("click", () => {
+      localStorage.removeItem(KEY_STORAGE);
+      keyInput.value = "";
+      renderKeyState();
+    });
+
+    renderKeyState();
 
     const token = sessionStorage.getItem("kcToken");
     sessionStorage.removeItem("kcToken");
@@ -103,6 +158,7 @@
       editView.style.display = "none";
       listView.style.display = "flex";
       statusEl.textContent = "";
+      renderChat();
     }
 
     function showEdit(name) {
@@ -110,14 +166,93 @@
       editTitle.textContent = "草稿預覽：" + name;
       listView.style.display = "none";
       editView.style.display = "flex";
+      renderChat();
     }
 
+    function renderChat() {
+      logEl.innerHTML = "";
+      const list = currentGame ? chats[currentGame] || [] : [];
+      if (!currentGame) {
+        noticeEl.textContent = "請先點進專案開啟草稿，再告訴 AI 要修改什麼。";
+      }
+      for (const m of list) addBubble(m.role, m.content, m.error);
+      logEl.scrollTop = logEl.scrollHeight;
+      updateComposer();
+    }
+
+    function addBubble(role, text, isError) {
+      const div = document.createElement("div");
+      div.className = "msg " + role + (isError ? " error" : "");
+      div.textContent = text;
+      logEl.appendChild(div);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function updateComposer() {
+      const ready = !!currentGame && !busyFlag;
+      textEl.disabled = !ready;
+      sendBtn.disabled = !ready;
+    }
+
+    let busyFlag = false;
+
     function setBusy(busy) {
+      busyFlag = busy;
       applyBtn.disabled = busy;
       discardBtn.disabled = busy;
       reloadBtn.disabled = busy;
       backListBtn.disabled = busy;
+      updateComposer();
     }
+
+    async function sendMessage() {
+      if (!currentGame || busyFlag) return;
+      const text = textEl.value.trim();
+      if (!text) return;
+      const game = currentGame;
+      const list = (chats[game] = chats[game] || []);
+      list.push({ role: "user", content: text });
+      textEl.value = "";
+      renderChat();
+
+      setBusy(true);
+      statusEl.textContent = "AI 處理中…";
+      try {
+        const history = list.map((m) => ({ role: m.role, content: m.content }));
+        const headers = { "Content-Type": "application/json" };
+        const key = getMiniMaxKey();
+        if (key) headers["X-MiniMax-Key"] = key;
+        const res = await fetch("/api/agent/chat", {
+          method: "POST",
+          headers: authHeaders(headers),
+          body: JSON.stringify({ gameName: game, messages: history })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "AI 請求失敗");
+        list.push({ role: "assistant", content: data.reply || "（沒有回覆）" });
+        if (data.edited && data.edited.length) {
+          statusEl.textContent = "已修改：" + data.edited.join("、");
+          if (currentGame === game) frame.src = data.previewUrl + "?t=" + Date.now();
+        } else {
+          statusEl.textContent = "這一輪沒有改檔案。";
+        }
+      } catch (err) {
+        list.push({ role: "assistant", content: "錯誤：" + err.message, error: true });
+        statusEl.textContent = "錯誤：" + err.message;
+      } finally {
+        setBusy(false);
+        if (currentGame === game) renderChat();
+        textEl.focus();
+      }
+    }
+
+    sendBtn.addEventListener("click", sendMessage);
+    textEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
 
     function renderGameList() {
       gameList.innerHTML = "";
@@ -224,6 +359,7 @@
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "捨棄失敗");
+        delete chats[data.game];
         showList();
         await loadGames();
         listStatusEl.textContent = "已捨棄草稿：" + data.game;
