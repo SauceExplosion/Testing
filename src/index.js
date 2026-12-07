@@ -475,6 +475,9 @@ const AGENT_SYSTEM_PROMPT = [
   "The game is plain HTML/JS/CSS in one folder; index.html is the entry point.",
   "You can only read and change files in the user's draft folder, using the provided tools. You cannot run code or commands.",
   "Read a file before changing it. Make the smallest change that satisfies the request. Prefer replace_in_file for small edits.",
+  "Do not use a third-party library unless the user names one or clearly asks for one. Otherwise write plain HTML/JS/CSS.",
+  "If the user names a library, load it with a <script> tag and tell the user which URL you used.",
+  "If the user names a library that is published on npm, use https://cdn.jsdelivr.net/npm/<package>@<version>/<file>, and pick a file path that exists in that package.",
   "If a tool result contains a Warning, check the code and fix it.",
   "When done, briefly tell the user what you changed. Reply in the same language the user writes in."
 ].join("\n");
