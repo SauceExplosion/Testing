@@ -824,7 +824,13 @@ async function handleAgentStep(request, user, env) {
 
   const ctx = { bucket: env.ASSETS_BUCKET, draft, edited: new Set() };
   const messages = [
-    { role: "system", content: `${AGENT_SYSTEM_PROMPT}\nGame folder: ${game}` },
+    {
+      role: "system",
+      content:
+        `${AGENT_SYSTEM_PROMPT}\nGame folder: ${game}\n` +
+        `The user's uploaded assets are at /r2/user/${user.folder}/assets/<file>. ` +
+        `When the user names an asset file (for example apple.png), use exactly /r2/user/${user.folder}/assets/<file> as its URL in the game code.`
+    },
     ...convo
   ];
 
