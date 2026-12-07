@@ -479,6 +479,7 @@ const AGENT_SYSTEM_PROMPT = [
   "Do not use a third-party library unless the user names one or clearly asks for one. Otherwise write plain HTML/JS/CSS.",
   "If the user names a library, load it with a <script> tag and tell the user which URL you used.",
   "If the user names a library that is published on npm, use https://cdn.jsdelivr.net/npm/<package>@<version>/<file>, and pick a file path that exists in that package.",
+  "Keep each file short: write at most about 200 lines per write_file call. For a larger game, split it into several files (for example index.html, then one script per part) and write one file per step. Do not put the whole game in one reply.",
   "If a tool result contains a Warning, check the code and fix it.",
   "When done, briefly tell the user what you changed. Reply in the same language the user writes in."
 ].join("\n");
