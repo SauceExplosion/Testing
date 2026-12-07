@@ -1,10 +1,16 @@
 // AI Mini-Game Studio Worker
 // Auth: Keycloak issues RS256 JWTs. The Worker verifies them against the realm JWKS.
 // The user folder is always taken from the verified token, never from the request.
+//
+// R2 layout (bucket bound as ASSETS_BUCKET, currently "cave-os"):
+//   user/<username>/assets/<file>                 uploaded assets
+//   user/<username>/projects/<gameName>/<file>    uploaded JavaScript games
 
 const SESSION_COOKIE = "studio_session";
 const JWKS_TTL_MS = 10 * 60 * 1000;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_GAME_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_GAME_FILES = 200;
 
 let jwksCache = { url: "", keys: [], fetchedAt: 0 };
 
@@ -38,6 +44,20 @@ function json(body, status = 200, extraHeaders = {}) {
 
 function sanitize(value) {
   return String(value || "").replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+// Safe relative path inside a game folder, e.g. "images/a.png". Returns null if unsafe.
+function safeRelativePath(raw) {
+  const parts = String(raw || "")
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((p) => p !== "" && p !== ".");
+  if (parts.length === 0) return null;
+  for (const part of parts) {
+    if (part === "..") return null;
+    if (!/^[a-zA-Z0-9._ -]+$/.test(part)) return null;
+  }
+  return parts.join("/");
 }
 
 // ---------- JWT verification ----------
@@ -148,36 +168,18 @@ async function requireUser(request, env, source) {
 
 // ---------- API handlers ----------
 
+// Games are folders under user/<name>/projects/. Each folder name is a game.
 async function listGames(user, env) {
-  const owner = env.GITHUB_OWNER || "SauceExplosion";
-  const repo = env.GITHUB_REPO || "Testing";
-  const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/User/${encodeURIComponent(user.folder)}`;
-
-  const headers = {
-    Accept: "application/vnd.github+json",
-    "User-Agent": "AI-Mini-Game-Studio-Worker"
-  };
-  if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
-
-  const ghRes = await fetch(apiUrl, { headers });
-  if (ghRes.status === 404) {
-    return json({ ok: true, userId: user.folder, count: 0, games: [] });
-  }
-  if (!ghRes.ok) {
-    return json({ error: `GitHub API error (${ghRes.status}): ${await ghRes.text()}` }, ghRes.status);
-  }
-
-  const items = await ghRes.json();
-  const games = Array.isArray(items)
-    ? items
-        .filter((item) => item.type === "dir")
-        .map((dir) => ({
-          name: dir.name,
-          path: dir.path,
-          url: `/play/${user.folder}/${encodeURIComponent(dir.name)}/`
-        }))
-    : [];
-
+  const prefix = `user/${user.folder}/projects/`;
+  const listed = await env.ASSETS_BUCKET.list({ prefix, delimiter: "/" });
+  const games = (listed.delimitedPrefixes || []).map((p) => {
+    const name = p.slice(prefix.length).replace(/\/$/, "");
+    return {
+      name,
+      path: `${prefix}${name}/`,
+      url: `/play/${user.folder}/${encodeURIComponent(name)}/`
+    };
+  });
   return json({ ok: true, userId: user.folder, count: games.length, games });
 }
 
@@ -214,17 +216,42 @@ async function uploadAsset(request, user, env) {
   return json({ ok: true, userId: user.folder, key, url: `/r2/${key}` });
 }
 
-async function startSession(request, env) {
-  const user = await requireUser(request, env, "bearer");
-  const maxAge = Math.max(0, user.exp - Math.floor(Date.now() / 1000));
-  return json({ ok: true, username: user.username }, 200, {
-    "Set-Cookie": `${SESSION_COOKIE}=${bearerToken(request)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`
-  });
-}
+// Upload a JavaScript game as a set of files.
+// Form fields: gameName (string), files (one or more files; file.name is the relative path, e.g. "images/a.png").
+async function uploadGame(request, user, env) {
+  const formData = await request.formData();
+  const gameName = sanitize(formData.get("gameName"));
+  if (!gameName) return json({ error: "gameName is required" }, 400);
 
-function endSession() {
-  return json({ ok: true }, 200, {
-    "Set-Cookie": `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`
+  const files = formData.getAll("files").filter((f) => f && typeof f.arrayBuffer === "function");
+  if (files.length === 0) return json({ error: "No files in request" }, 400);
+  if (files.length > MAX_GAME_FILES) return json({ error: `Too many files (max ${MAX_GAME_FILES})` }, 413);
+
+  // Validate everything before writing anything.
+  const plan = [];
+  for (const file of files) {
+    const rel = safeRelativePath(file.name);
+    if (!rel) return json({ error: `Unsafe file path: ${file.name}` }, 400);
+    if (file.size > MAX_GAME_FILE_BYTES) return json({ error: `File too large: ${rel}` }, 413);
+    plan.push({ file, rel });
+  }
+  if (!plan.some((p) => p.rel === "index.html")) {
+    return json({ error: "The game needs an index.html at its top level" }, 400);
+  }
+
+  const base = `user/${user.folder}/projects/${gameName}/`;
+  for (const { file, rel } of plan) {
+    await env.ASSETS_BUCKET.put(base + rel, await file.arrayBuffer(), {
+      httpMetadata: { contentType: MIME_TYPES[rel.split(".").pop().toLowerCase()] || "application/octet-stream" }
+    });
+  }
+
+  return json({
+    ok: true,
+    userId: user.folder,
+    game: gameName,
+    fileCount: plan.length,
+    url: `/play/${user.folder}/${encodeURIComponent(gameName)}/`
   });
 }
 
@@ -241,35 +268,21 @@ async function servePlay(request, env) {
   if (owner !== user.folder) return new Response("Forbidden", { status: 403 });
 
   const fileParts = rest.filter((s) => s !== "");
-  for (const part of fileParts) {
-    if (part === "." || part === ".." || part.includes("/") || part.includes("\\")) {
-      return new Response("Bad path", { status: 400 });
-    }
-  }
   if (fileParts.length === 0 || url.pathname.endsWith("/")) fileParts.push("index.html");
 
-  const repoOwner = env.GITHUB_OWNER || "SauceExplosion";
-  const repo = env.GITHUB_REPO || "Testing";
-  const filePath = ["User", owner, game, ...fileParts].map(encodeURIComponent).join("/");
+  const rel = safeRelativePath(fileParts.join("/"));
+  if (!rel) return new Response("Bad path", { status: 400 });
 
-  const headers = {
-    Accept: "application/vnd.github.raw",
-    "User-Agent": "AI-Mini-Game-Studio-Worker"
-  };
-  if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+  const object = await env.ASSETS_BUCKET.get(`user/${owner}/projects/${sanitize(game)}/${rel}`);
+  if (!object) return new Response("Not found", { status: 404 });
 
-  const ghRes = await fetch(`https://api.github.com/repos/${repoOwner}/${repo}/contents/${filePath}`, { headers });
-  if (ghRes.status === 404) return new Response("Not found", { status: 404 });
-  if (!ghRes.ok) return new Response(`GitHub error (${ghRes.status})`, { status: 502 });
-
-  const ext = (fileParts[fileParts.length - 1].split(".").pop() || "").toLowerCase();
-  return new Response(ghRes.body, {
-    headers: {
-      "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff"
-    }
-  });
+  const ext = (rel.split(".").pop() || "").toLowerCase();
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  headers.set("Content-Type", MIME_TYPES[ext] || headers.get("Content-Type") || "application/octet-stream");
+  headers.set("Cache-Control", "private, no-store");
+  headers.set("X-Content-Type-Options", "nosniff");
+  return new Response(object.body, { headers });
 }
 
 // ---------- Router ----------
@@ -287,6 +300,10 @@ async function route(request, env) {
 
   if (pathname === "/api/games" && method === "GET") {
     return listGames(await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/games/upload" && method === "POST") {
+    return uploadGame(request, await requireUser(request, env, "bearer"), env);
   }
 
   if (pathname === "/api/assets" && method === "GET") {
@@ -314,6 +331,20 @@ async function route(request, env) {
 
   // Static files (index.html, etc.)
   return env.ASSETS.fetch(request);
+}
+
+async function startSession(request, env) {
+  const user = await requireUser(request, env, "bearer");
+  const maxAge = Math.max(0, user.exp - Math.floor(Date.now() / 1000));
+  return json({ ok: true, username: user.username }, 200, {
+    "Set-Cookie": `${SESSION_COOKIE}=${bearerToken(request)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`
+  });
+}
+
+function endSession() {
+  return json({ ok: true }, 200, {
+    "Set-Cookie": `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`
+  });
 }
 
 export default {
