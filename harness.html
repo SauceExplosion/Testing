@@ -47,7 +47,7 @@
   <section id="chat">
     <header>
       <strong>AI 助手</strong>
-      <a class="back" href="/">← 回到平台</a>
+      <a class="back" href="/" id="backHome">← 回到平台</a>
     </header>
     <div id="keyBar">
       <input id="keyInput" type="password" placeholder="MiniMax API Key（只存在這個瀏覽器）" autocomplete="off" />
@@ -144,6 +144,11 @@
 
     const token = sessionStorage.getItem("kcToken");
     sessionStorage.removeItem("kcToken");
+
+    // Hand the token back to the home page so the user stays logged in.
+    document.getElementById("backHome").addEventListener("click", () => {
+      if (token) sessionStorage.setItem("kcToken", token);
+    });
 
     let currentGame = "";
     let games = [];

@@ -389,6 +389,21 @@
     // ---------- Init ----------
 
     async function init() {
+      // Back from the harness: reuse the token it handed over (same tab, single use).
+      const handoff = sessionStorage.getItem("kcToken");
+      sessionStorage.removeItem("kcToken");
+      if (handoff) {
+        try {
+          const claims = decodeJwtPayload(handoff);
+          if (claims.exp * 1000 > Date.now() + 30000) {
+            accessToken = handoff;
+            currentUsername = claims.preferred_username;
+          }
+        } catch {
+          // Bad or expired handoff: fall through to normal login.
+        }
+      }
+
       try {
         const returned = await handleCallback();
         if (returned) {
