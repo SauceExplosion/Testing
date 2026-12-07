@@ -392,22 +392,15 @@ async function discardDraft(request, user, env) {
   if (!game) return json({ error: "gameName is required" }, 400);
 
   const draft = draftPrefix(user.folder, game);
-  const live = projectPrefix(user.folder, game);
-  if (!(await prefixHasFiles(env.ASSETS_BUCKET, live))) {
-    return json({ error: `Live game not found: ${game}` }, 404);
-  }
-
+  // Discard only deletes the draft. Harness returns to the project list, so no recreate.
   const deleted = await deletePrefix(env.ASSETS_BUCKET, draft);
-  const fileCount = await copyPrefix(env.ASSETS_BUCKET, live, draft);
 
   return json({
     ok: true,
     userId: user.folder,
     game,
     deletedCount: deleted,
-    recreated: true,
-    fileCount,
-    ...draftUrls(user.folder, game)
+    recreated: false
   });
 }
 

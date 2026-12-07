@@ -8,7 +8,7 @@
     html, body { height: 100%; margin: 0; }
     body { display: flex; font: 14px/1.45 system-ui, -apple-system, sans-serif; color: #111; background: #f3f3f4; }
     #chat { width: 380px; min-width: 280px; display: flex; flex-direction: column; background: #fff; border-right: 1px solid #ddd; }
-    #preview { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    #main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
     header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #e6e6e6; flex-wrap: wrap; }
     header strong { margin-right: auto; }
     a.back { color: #111; text-decoration: none; }
@@ -19,6 +19,20 @@
     form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #eee; }
     textarea { flex: 1; height: 68px; padding: 8px; resize: none; font: inherit; }
     #status { padding: 8px 12px; color: #555; font-size: 13px; }
+    #listView, #editView { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    #editView { display: none; }
+    .game-list { list-style: none; margin: 0; padding: 16px; overflow: auto; }
+    .game-list li { margin: 0 0 10px; }
+    .game-list button {
+      width: 100%;
+      text-align: left;
+      padding: 14px 16px;
+      border: 1px solid #ddd;
+      border-radius: 8px;
+      background: #fff;
+      cursor: pointer;
+    }
+    .game-list button:hover { border-color: #111; }
     iframe { flex: 1; width: 100%; border: 0; background: #fff; }
   </style>
 </head>
@@ -28,56 +42,117 @@
       <strong>AI 助手</strong>
       <a class="back" href="/">← 回到平台</a>
     </header>
-    <div id="notice">AI 助手目前尚未接上雲端。輸入已停用。預覽讀的是 R2 草稿（drafts），按套用才寫入正式版（projects）。</div>
+    <div id="notice">AI 助手目前尚未接上雲端。輸入已停用。點進專案後才建立草稿；捨棄草稿會刪除草稿並回到專案列表。</div>
     <div id="log"></div>
     <form id="composer" onsubmit="return false;">
       <textarea id="text" placeholder="（已停用）" disabled></textarea>
       <button type="button" id="send" disabled>送出</button>
     </form>
   </section>
-  <section id="preview">
-    <header>
-      <strong>遊戲預覽（草稿）</strong>
-      <select id="game" aria-label="選擇遊戲"></select>
-      <button type="button" id="reload">重新整理</button>
-      <button type="button" id="applyBtn" disabled>套用到正式版</button>
-      <button type="button" id="discardBtn" disabled>捨棄草稿</button>
-    </header>
-    <div id="status"></div>
-    <iframe id="frame" title="遊戲預覽"></iframe>
+
+  <section id="main">
+    <div id="listView">
+      <header>
+        <strong>我的專案</strong>
+        <button type="button" id="refreshListBtn">重新整理列表</button>
+      </header>
+      <div id="listStatus" class="status-line" style="padding: 8px 12px; color: #555; font-size: 13px;"></div>
+      <ul class="game-list" id="gameList"></ul>
+    </div>
+
+    <div id="editView">
+      <header>
+        <strong id="editTitle">遊戲預覽（草稿）</strong>
+        <button type="button" id="backListBtn">← 專案列表</button>
+        <button type="button" id="reload">重新整理</button>
+        <button type="button" id="applyBtn">套用到正式版</button>
+        <button type="button" id="discardBtn">捨棄草稿</button>
+      </header>
+      <div id="status"></div>
+      <iframe id="frame" title="遊戲預覽"></iframe>
+    </div>
   </section>
 
   <script>
-    const gameSel = document.getElementById("game");
+    const listView = document.getElementById("listView");
+    const editView = document.getElementById("editView");
+    const gameList = document.getElementById("gameList");
+    const listStatusEl = document.getElementById("listStatus");
+    const editTitle = document.getElementById("editTitle");
     const frame = document.getElementById("frame");
     const statusEl = document.getElementById("status");
     const applyBtn = document.getElementById("applyBtn");
     const discardBtn = document.getElementById("discardBtn");
     const reloadBtn = document.getElementById("reload");
+    const backListBtn = document.getElementById("backListBtn");
+    const refreshListBtn = document.getElementById("refreshListBtn");
 
-    // The platform puts the login token here just before opening this page (same tab).
     const token = sessionStorage.getItem("kcToken");
     sessionStorage.removeItem("kcToken");
+
+    let currentGame = "";
+    let games = [];
 
     function authHeaders(extra) {
       return Object.assign({ Authorization: "Bearer " + token }, extra || {});
     }
 
-    function currentGameName() {
-      const option = gameSel.selectedOptions[0];
-      return option ? option.dataset.name : "";
+    function showList() {
+      currentGame = "";
+      frame.src = "about:blank";
+      editView.style.display = "none";
+      listView.style.display = "flex";
+      statusEl.textContent = "";
+    }
+
+    function showEdit(name) {
+      currentGame = name;
+      editTitle.textContent = "草稿預覽：" + name;
+      listView.style.display = "none";
+      editView.style.display = "flex";
     }
 
     function setBusy(busy) {
-      applyBtn.disabled = busy || !currentGameName();
-      discardBtn.disabled = busy || !currentGameName();
-      gameSel.disabled = busy;
+      applyBtn.disabled = busy;
+      discardBtn.disabled = busy;
       reloadBtn.disabled = busy;
+      backListBtn.disabled = busy;
     }
 
-    async function openSelectedDraft() {
-      const name = currentGameName();
-      if (!name) return;
+    function renderGameList() {
+      gameList.innerHTML = "";
+      if (games.length === 0) {
+        listStatusEl.textContent = "還沒有上傳的遊戲。";
+        return;
+      }
+      listStatusEl.textContent = "共 " + games.length + " 個專案。點進去才會建立草稿。";
+      for (const game of games) {
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = game.name;
+        btn.addEventListener("click", () => openGame(game.name));
+        li.appendChild(btn);
+        gameList.appendChild(li);
+      }
+    }
+
+    async function loadGames() {
+      listStatusEl.textContent = "讀取專案中…";
+      const res = await fetch("/api/games", { headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok) {
+        listStatusEl.textContent = "讀取遊戲失敗：" + (data.error || res.status);
+        games = [];
+        gameList.innerHTML = "";
+        return;
+      }
+      games = data.games || [];
+      renderGameList();
+    }
+
+    async function openGame(name) {
+      showEdit(name);
       setBusy(true);
       statusEl.textContent = "開啟草稿中…";
       try {
@@ -106,11 +181,15 @@
       }
     });
 
-    gameSel.addEventListener("change", openSelectedDraft);
+    backListBtn.addEventListener("click", async () => {
+      showList();
+      await loadGames();
+    });
+
+    refreshListBtn.addEventListener("click", loadGames);
 
     applyBtn.addEventListener("click", async () => {
-      const name = currentGameName();
-      if (!name) return;
+      if (!currentGame) return;
       if (!confirm("把草稿套用到正式版？正式版會先存到 history。")) return;
       setBusy(true);
       statusEl.textContent = "套用中…";
@@ -118,7 +197,7 @@
         const res = await fetch("/api/drafts/apply", {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ gameName: name })
+          body: JSON.stringify({ gameName: currentGame })
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "套用失敗");
@@ -133,21 +212,21 @@
     });
 
     discardBtn.addEventListener("click", async () => {
-      const name = currentGameName();
-      if (!name) return;
-      if (!confirm("捨棄草稿並從正式版重建？")) return;
+      if (!currentGame) return;
+      if (!confirm("捨棄草稿並回到專案列表？草稿會刪除，不會重建。")) return;
       setBusy(true);
       statusEl.textContent = "捨棄草稿中…";
       try {
         const res = await fetch("/api/drafts/discard", {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ gameName: name })
+          body: JSON.stringify({ gameName: currentGame })
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "捨棄失敗");
-        statusEl.textContent = "已捨棄草稿，並從正式版重建（" + data.fileCount + " 個檔案）。";
-        frame.src = data.previewUrl + "?t=" + Date.now();
+        showList();
+        await loadGames();
+        listStatusEl.textContent = "已捨棄草稿：" + data.game;
       } catch (err) {
         statusEl.textContent = "錯誤：" + err.message;
       } finally {
@@ -157,7 +236,7 @@
 
     async function init() {
       if (!token) {
-        statusEl.textContent = "請先回到平台登入，再進入 Harness。";
+        listStatusEl.textContent = "請先回到平台登入，再進入 Harness。";
         return;
       }
       const session = await fetch("/api/session", {
@@ -165,27 +244,11 @@
         headers: authHeaders()
       });
       if (!session.ok) {
-        statusEl.textContent = "登入已過期，請回到平台重新登入。";
+        listStatusEl.textContent = "登入已過期，請回到平台重新登入。";
         return;
       }
-      const res = await fetch("/api/games", { headers: authHeaders() });
-      const data = await res.json();
-      if (!res.ok) {
-        statusEl.textContent = "讀取遊戲失敗：" + (data.error || res.status);
-        return;
-      }
-      if (data.games.length === 0) {
-        statusEl.textContent = "還沒有上傳的遊戲。";
-        return;
-      }
-      for (const game of data.games) {
-        const option = document.createElement("option");
-        option.value = game.previewUrl;
-        option.dataset.name = game.name;
-        option.textContent = game.name;
-        gameSel.appendChild(option);
-      }
-      await openSelectedDraft();
+      showList();
+      await loadGames();
     }
 
     init();
