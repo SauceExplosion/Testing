@@ -671,7 +671,8 @@ async function callMiniMax(env, messages, apiKey) {
       model: env.MINIMAX_MODEL || MINIMAX_DEFAULT_MODEL,
       messages,
       tools: AGENT_TOOLS,
-      temperature: 1
+      temperature: 1,
+      reasoning_effort: env.MINIMAX_REASONING_EFFORT || "low"
     }),
     signal: AbortSignal.timeout(AGENT_STEP_TIMEOUT_MS)
   });
@@ -771,7 +772,7 @@ async function handleAgentChat(request, user, env) {
 // (plus any tool calls it returned), and sends the updated conversation back.
 // This keeps each request short so it cannot time out.
 
-const AGENT_STEP_TIMEOUT_MS = 90 * 1000;
+const AGENT_STEP_TIMEOUT_MS = 180 * 1000;
 const AGENT_STEP_MAX_MESSAGES = 120;
 const AGENT_STEP_ROLES = new Set(["user", "assistant", "tool"]);
 
