@@ -5,7 +5,7 @@
   "assets": {
     "directory": "./",
     // Only these paths run the Worker first. Static files (index.html) are served directly.
-    "run_worker_first": ["/api/*", "/play/*", "/r2/*"]
+    "run_worker_first": ["/api/*", "/play/*", "/preview/*", "/r2/*"]
   },
   "vars": {
     // Local Keycloak for now. Change to the public URL when Keycloak is exposed (Cloudflare Tunnel or VM).

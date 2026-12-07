@@ -4,7 +4,9 @@
 //
 // R2 layout (bucket bound as ASSETS_BUCKET, currently "cave-os"):
 //   user/<username>/assets/<file>                 uploaded assets
-//   user/<username>/projects/<gameName>/<file>    uploaded JavaScript games
+//   user/<username>/projects/<gameName>/<file>    live JavaScript games
+//   user/<username>/drafts/<gameName>/<file>      working copy (preview + agent edits)
+//   user/<username>/history/<gameName>/<ts>/...   previous live version after Apply
 
 const SESSION_COOKIE = "studio_session";
 const JWKS_TTL_MS = 10 * 60 * 1000;
@@ -60,6 +62,18 @@ function safeRelativePath(raw) {
   return parts.join("/");
 }
 
+function projectPrefix(folder, game) {
+  return `user/${folder}/projects/${game}/`;
+}
+
+function draftPrefix(folder, game) {
+  return `user/${folder}/drafts/${game}/`;
+}
+
+function historyPrefix(folder, game, stamp) {
+  return `user/${folder}/history/${game}/${stamp}/`;
+}
+
 // ---------- JWT verification ----------
 
 function b64urlToBytes(str) {
@@ -107,7 +121,6 @@ async function verifyToken(token, env) {
   let keys = await getSigningKeys(issuer, false);
   let jwk = keys.find((k) => k.kid === header.kid);
   if (!jwk) {
-    // Keys may have rotated; refresh once.
     keys = await getSigningKeys(issuer, true);
     jwk = keys.find((k) => k.kid === header.kid);
   }
@@ -158,17 +171,64 @@ function cookieToken(request) {
   return null;
 }
 
-// API routes use the Bearer header (JS fetch).
-// /play routes use the session cookie, because a browser opening a game page cannot send a Bearer header.
 async function requireUser(request, env, source) {
   const token = source === "cookie" ? cookieToken(request) : bearerToken(request);
   if (!token) throw new AuthError("Not logged in");
   return verifyToken(token, env);
 }
 
+// ---------- R2 helpers ----------
+
+async function listAllKeys(bucket, prefix) {
+  const keys = [];
+  let cursor;
+  do {
+    const listed = await bucket.list({ prefix, cursor, limit: 1000 });
+    for (const obj of listed.objects) keys.push(obj.key);
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+  return keys;
+}
+
+async function prefixHasFiles(bucket, prefix) {
+  const listed = await bucket.list({ prefix, limit: 1 });
+  return listed.objects.length > 0;
+}
+
+async function deletePrefix(bucket, prefix) {
+  const keys = await listAllKeys(bucket, prefix);
+  for (let i = 0; i < keys.length; i += 1000) {
+    await bucket.delete(keys.slice(i, i + 1000));
+  }
+  return keys.length;
+}
+
+async function copyPrefix(bucket, fromPrefix, toPrefix) {
+  const keys = await listAllKeys(bucket, fromPrefix);
+  let count = 0;
+  for (const key of keys) {
+    const rel = key.slice(fromPrefix.length);
+    if (!rel) continue;
+    const src = await bucket.get(key);
+    if (!src) continue;
+    await bucket.put(toPrefix + rel, src.body, {
+      httpMetadata: src.httpMetadata,
+      customMetadata: src.customMetadata
+    });
+    count += 1;
+  }
+  return count;
+}
+
+function draftUrls(folder, game) {
+  return {
+    previewUrl: `/preview/${folder}/${encodeURIComponent(game)}/`,
+    playUrl: `/play/${folder}/${encodeURIComponent(game)}/`
+  };
+}
+
 // ---------- API handlers ----------
 
-// Games are folders under user/<name>/projects/. Each folder name is a game.
 async function listGames(user, env) {
   const prefix = `user/${user.folder}/projects/`;
   const listed = await env.ASSETS_BUCKET.list({ prefix, delimiter: "/" });
@@ -177,7 +237,8 @@ async function listGames(user, env) {
     return {
       name,
       path: `${prefix}${name}/`,
-      url: `/play/${user.folder}/${encodeURIComponent(name)}/`
+      url: `/play/${user.folder}/${encodeURIComponent(name)}/`,
+      previewUrl: `/preview/${user.folder}/${encodeURIComponent(name)}/`
     };
   });
   return json({ ok: true, userId: user.folder, count: games.length, games });
@@ -216,8 +277,6 @@ async function uploadAsset(request, user, env) {
   return json({ ok: true, userId: user.folder, key, url: `/r2/${key}` });
 }
 
-// Upload a JavaScript game as a set of files.
-// Form fields: gameName (string), files (one or more files; file.name is the relative path, e.g. "images/a.png").
 async function uploadGame(request, user, env) {
   const formData = await request.formData();
   const gameName = sanitize(formData.get("gameName"));
@@ -227,7 +286,6 @@ async function uploadGame(request, user, env) {
   if (files.length === 0) return json({ error: "No files in request" }, 400);
   if (files.length > MAX_GAME_FILES) return json({ error: `Too many files (max ${MAX_GAME_FILES})` }, 413);
 
-  // Validate everything before writing anything.
   const plan = [];
   for (const file of files) {
     const rel = safeRelativePath(file.name);
@@ -239,29 +297,125 @@ async function uploadGame(request, user, env) {
     return json({ error: "The game needs an index.html at its top level" }, 400);
   }
 
-  const base = `user/${user.folder}/projects/${gameName}/`;
+  const base = projectPrefix(user.folder, gameName);
   for (const { file, rel } of plan) {
     await env.ASSETS_BUCKET.put(base + rel, await file.arrayBuffer(), {
       httpMetadata: { contentType: MIME_TYPES[rel.split(".").pop().toLowerCase()] || "application/octet-stream" }
     });
   }
 
+  // Fresh upload replaces the live game. Drop any leftover draft so the next open starts clean.
+  await deletePrefix(env.ASSETS_BUCKET, draftPrefix(user.folder, gameName));
+
   return json({
     ok: true,
     userId: user.folder,
     game: gameName,
     fileCount: plan.length,
-    url: `/play/${user.folder}/${encodeURIComponent(gameName)}/`
+    ...draftUrls(user.folder, gameName)
   });
 }
 
-// ---------- Game file serving (/play/<user>/<game>/<file>) ----------
+async function openDraft(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const game = sanitize(body.gameName);
+  if (!game) return json({ error: "gameName is required" }, 400);
 
-async function servePlay(request, env) {
+  const live = projectPrefix(user.folder, game);
+  if (!(await prefixHasFiles(env.ASSETS_BUCKET, live))) {
+    return json({ error: `Live game not found: ${game}` }, 404);
+  }
+
+  const draft = draftPrefix(user.folder, game);
+  const existed = await prefixHasFiles(env.ASSETS_BUCKET, draft);
+  let created = false;
+  let fileCount = 0;
+  if (!existed) {
+    fileCount = await copyPrefix(env.ASSETS_BUCKET, live, draft);
+    created = true;
+  } else {
+    fileCount = (await listAllKeys(env.ASSETS_BUCKET, draft)).length;
+  }
+
+  return json({
+    ok: true,
+    userId: user.folder,
+    game,
+    created,
+    reused: !created,
+    fileCount,
+    ...draftUrls(user.folder, game)
+  });
+}
+
+async function applyDraft(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const game = sanitize(body.gameName);
+  if (!game) return json({ error: "gameName is required" }, 400);
+
+  const draft = draftPrefix(user.folder, game);
+  const live = projectPrefix(user.folder, game);
+  if (!(await prefixHasFiles(env.ASSETS_BUCKET, draft))) {
+    return json({ error: `Draft not found: ${game}` }, 404);
+  }
+
+  // Keep the previous live version so Apply can be rolled back later if needed.
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  let historyCount = 0;
+  if (await prefixHasFiles(env.ASSETS_BUCKET, live)) {
+    historyCount = await copyPrefix(env.ASSETS_BUCKET, live, historyPrefix(user.folder, game, stamp));
+  }
+
+  await deletePrefix(env.ASSETS_BUCKET, live);
+  const appliedCount = await copyPrefix(env.ASSETS_BUCKET, draft, live);
+
+  // Delete draft after Apply, then recreate so preview stays usable and matches live.
+  await deletePrefix(env.ASSETS_BUCKET, draft);
+  const recreatedCount = await copyPrefix(env.ASSETS_BUCKET, live, draft);
+
+  return json({
+    ok: true,
+    userId: user.folder,
+    game,
+    appliedCount,
+    historyCount,
+    historyStamp: stamp,
+    draftRecreated: true,
+    draftFileCount: recreatedCount,
+    ...draftUrls(user.folder, game)
+  });
+}
+
+async function discardDraft(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const game = sanitize(body.gameName);
+  if (!game) return json({ error: "gameName is required" }, 400);
+
+  const draft = draftPrefix(user.folder, game);
+  const live = projectPrefix(user.folder, game);
+  if (!(await prefixHasFiles(env.ASSETS_BUCKET, live))) {
+    return json({ error: `Live game not found: ${game}` }, 404);
+  }
+
+  const deleted = await deletePrefix(env.ASSETS_BUCKET, draft);
+  const fileCount = await copyPrefix(env.ASSETS_BUCKET, live, draft);
+
+  return json({
+    ok: true,
+    userId: user.folder,
+    game,
+    deletedCount: deleted,
+    recreated: true,
+    fileCount,
+    ...draftUrls(user.folder, game)
+  });
+}
+
+async function serveGameFiles(request, env, { pathPrefix, r2Kind }) {
   const user = await requireUser(request, env, "cookie");
   const url = new URL(request.url);
 
-  const segments = url.pathname.slice("/play/".length).split("/").map((s) => decodeURIComponent(s));
+  const segments = url.pathname.slice(pathPrefix.length).split("/").map((s) => decodeURIComponent(s));
   const [owner, game, ...rest] = segments;
 
   if (!owner || !game) return new Response("Not found", { status: 404 });
@@ -273,7 +427,13 @@ async function servePlay(request, env) {
   const rel = safeRelativePath(fileParts.join("/"));
   if (!rel) return new Response("Bad path", { status: 400 });
 
-  const object = await env.ASSETS_BUCKET.get(`user/${owner}/projects/${sanitize(game)}/${rel}`);
+  const safeGame = sanitize(game);
+  const key =
+    r2Kind === "draft"
+      ? `${draftPrefix(owner, safeGame)}${rel}`
+      : `${projectPrefix(owner, safeGame)}${rel}`;
+
+  const object = await env.ASSETS_BUCKET.get(key);
   if (!object) return new Response("Not found", { status: 404 });
 
   const ext = (rel.split(".").pop() || "").toLowerCase();
@@ -306,6 +466,18 @@ async function route(request, env) {
     return uploadGame(request, await requireUser(request, env, "bearer"), env);
   }
 
+  if (pathname === "/api/drafts/open" && method === "POST") {
+    return openDraft(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/drafts/apply" && method === "POST") {
+    return applyDraft(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/drafts/discard" && method === "POST") {
+    return discardDraft(request, await requireUser(request, env, "bearer"), env);
+  }
+
   if (pathname === "/api/assets" && method === "GET") {
     return listAssets(await requireUser(request, env, "bearer"), env);
   }
@@ -314,11 +486,14 @@ async function route(request, env) {
     return uploadAsset(request, await requireUser(request, env, "bearer"), env);
   }
 
-  if (pathname.startsWith("/play/") && method === "GET") {
-    return servePlay(request, env);
+  if (pathname.startsWith("/preview/") && method === "GET") {
+    return serveGameFiles(request, env, { pathPrefix: "/preview/", r2Kind: "draft" });
   }
 
-  // Public R2 assets (used by the games themselves).
+  if (pathname.startsWith("/play/") && method === "GET") {
+    return serveGameFiles(request, env, { pathPrefix: "/play/", r2Kind: "live" });
+  }
+
   if (pathname.startsWith("/r2/")) {
     const key = pathname.slice(4);
     const object = await env.ASSETS_BUCKET.get(key);
@@ -329,7 +504,6 @@ async function route(request, env) {
     return new Response(object.body, { headers });
   }
 
-  // Static files (index.html, etc.)
   return env.ASSETS.fetch(request);
 }
 

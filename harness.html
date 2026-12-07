@@ -9,10 +9,11 @@
     body { display: flex; font: 14px/1.45 system-ui, -apple-system, sans-serif; color: #111; background: #f3f3f4; }
     #chat { width: 380px; min-width: 280px; display: flex; flex-direction: column; background: #fff; border-right: 1px solid #ddd; }
     #preview { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-    header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #e6e6e6; }
+    header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #e6e6e6; flex-wrap: wrap; }
     header strong { margin-right: auto; }
     a.back { color: #111; text-decoration: none; }
     button, select { font: inherit; padding: 6px 10px; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
     #notice { margin: 12px; padding: 10px; border-radius: 8px; background: #fff7e0; color: #6b5300; font-size: 13px; }
     #log { flex: 1; overflow: auto; padding: 12px; color: #666; }
     form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid #eee; }
@@ -27,7 +28,7 @@
       <strong>AI 助手</strong>
       <a class="back" href="/">← 回到平台</a>
     </header>
-    <div id="notice">AI 助手目前在本機執行，雲端版暫時無法使用。接上雲端後再開放輸入。</div>
+    <div id="notice">AI 助手目前尚未接上雲端。輸入已停用。預覽讀的是 R2 草稿（drafts），按套用才寫入正式版（projects）。</div>
     <div id="log"></div>
     <form id="composer" onsubmit="return false;">
       <textarea id="text" placeholder="（已停用）" disabled></textarea>
@@ -36,9 +37,11 @@
   </section>
   <section id="preview">
     <header>
-      <strong>遊戲預覽</strong>
+      <strong>遊戲預覽（草稿）</strong>
       <select id="game" aria-label="選擇遊戲"></select>
       <button type="button" id="reload">重新整理</button>
+      <button type="button" id="applyBtn" disabled>套用到正式版</button>
+      <button type="button" id="discardBtn" disabled>捨棄草稿</button>
     </header>
     <div id="status"></div>
     <iframe id="frame" title="遊戲預覽"></iframe>
@@ -48,35 +51,124 @@
     const gameSel = document.getElementById("game");
     const frame = document.getElementById("frame");
     const statusEl = document.getElementById("status");
-    document.getElementById("reload").addEventListener("click", () => {
-      if (gameSel.value) frame.src = gameSel.value;
-    });
-    gameSel.addEventListener("change", () => {
-      frame.src = gameSel.value;
-    });
+    const applyBtn = document.getElementById("applyBtn");
+    const discardBtn = document.getElementById("discardBtn");
+    const reloadBtn = document.getElementById("reload");
 
     // The platform puts the login token here just before opening this page (same tab).
-    // Read it once, then remove it so it isn't left behind.
     const token = sessionStorage.getItem("kcToken");
     sessionStorage.removeItem("kcToken");
+
+    function authHeaders(extra) {
+      return Object.assign({ Authorization: "Bearer " + token }, extra || {});
+    }
+
+    function currentGameName() {
+      const option = gameSel.selectedOptions[0];
+      return option ? option.dataset.name : "";
+    }
+
+    function setBusy(busy) {
+      applyBtn.disabled = busy || !currentGameName();
+      discardBtn.disabled = busy || !currentGameName();
+      gameSel.disabled = busy;
+      reloadBtn.disabled = busy;
+    }
+
+    async function openSelectedDraft() {
+      const name = currentGameName();
+      if (!name) return;
+      setBusy(true);
+      statusEl.textContent = "開啟草稿中…";
+      try {
+        const res = await fetch("/api/drafts/open", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ gameName: name })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "開啟草稿失敗");
+        statusEl.textContent = data.created
+          ? "已從正式版建立草稿（" + data.fileCount + " 個檔案）"
+          : "繼續使用現有草稿（" + data.fileCount + " 個檔案）";
+        frame.src = data.previewUrl + "?t=" + Date.now();
+      } catch (err) {
+        statusEl.textContent = "錯誤：" + err.message;
+        frame.src = "about:blank";
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    reloadBtn.addEventListener("click", () => {
+      if (frame.src && frame.src !== "about:blank") {
+        frame.src = frame.src.split("?")[0] + "?t=" + Date.now();
+      }
+    });
+
+    gameSel.addEventListener("change", openSelectedDraft);
+
+    applyBtn.addEventListener("click", async () => {
+      const name = currentGameName();
+      if (!name) return;
+      if (!confirm("把草稿套用到正式版？正式版會先存到 history。")) return;
+      setBusy(true);
+      statusEl.textContent = "套用中…";
+      try {
+        const res = await fetch("/api/drafts/apply", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ gameName: name })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "套用失敗");
+        statusEl.textContent =
+          "已套用到正式版（" + data.appliedCount + " 個檔案），草稿已重建。";
+        frame.src = data.previewUrl + "?t=" + Date.now();
+      } catch (err) {
+        statusEl.textContent = "錯誤：" + err.message;
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    discardBtn.addEventListener("click", async () => {
+      const name = currentGameName();
+      if (!name) return;
+      if (!confirm("捨棄草稿並從正式版重建？")) return;
+      setBusy(true);
+      statusEl.textContent = "捨棄草稿中…";
+      try {
+        const res = await fetch("/api/drafts/discard", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ gameName: name })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || "捨棄失敗");
+        statusEl.textContent = "已捨棄草稿，並從正式版重建（" + data.fileCount + " 個檔案）。";
+        frame.src = data.previewUrl + "?t=" + Date.now();
+      } catch (err) {
+        statusEl.textContent = "錯誤：" + err.message;
+      } finally {
+        setBusy(false);
+      }
+    });
 
     async function init() {
       if (!token) {
         statusEl.textContent = "請先回到平台登入，再進入 Harness。";
         return;
       }
-      // Game pages load with the session cookie, so set it first.
       const session = await fetch("/api/session", {
         method: "POST",
-        headers: { Authorization: "Bearer " + token }
+        headers: authHeaders()
       });
       if (!session.ok) {
         statusEl.textContent = "登入已過期，請回到平台重新登入。";
         return;
       }
-      const res = await fetch("/api/games", {
-        headers: { Authorization: "Bearer " + token }
-      });
+      const res = await fetch("/api/games", { headers: authHeaders() });
       const data = await res.json();
       if (!res.ok) {
         statusEl.textContent = "讀取遊戲失敗：" + (data.error || res.status);
@@ -88,12 +180,12 @@
       }
       for (const game of data.games) {
         const option = document.createElement("option");
-        option.value = game.url;
+        option.value = game.previewUrl;
+        option.dataset.name = game.name;
         option.textContent = game.name;
         gameSel.appendChild(option);
       }
-      statusEl.textContent = "";
-      frame.src = gameSel.value;
+      await openSelectedDraft();
     }
 
     init();
