@@ -360,13 +360,24 @@
       assetListEl.appendChild(li);
     }
 
+    // Some errors (too large, Worker out of memory) come back as an HTML page, not JSON.
+    // Show the HTTP status instead of a JSON parse error.
+    async function readJsonOrStatus(res) {
+      const text = await res.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        return { ok: false, error: `Server error ${res.status} (${res.statusText || "no details"}). The file may be too large or the server ran out of memory.` };
+      }
+    }
+
     async function assetRequest(url, body, okText) {
       const res = await fetch(url, {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(body)
       });
-      const data = await res.json();
+      const data = await readJsonOrStatus(res);
       if (!res.ok || !data.ok) throw new Error(data.error || "Request failed");
       if (okText) statusEl.textContent = okText;
       return data;
@@ -491,7 +502,7 @@
           body: file
         });
 
-        const data = await res.json();
+        const data = await readJsonOrStatus(res);
         if (!res.ok || !data.ok) throw new Error(data.error || "Upload failed");
 
         statusEl.innerHTML = `Uploaded to <code>${assetPath || "assets"}</code>. URL: <code>${data.url}</code>`;
