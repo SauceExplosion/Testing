@@ -914,21 +914,26 @@ async function createAssetFolder(request, user, env) {
   return json({ ok: true, path });
 }
 
+// Raw body upload. The file is the request body, not a multipart form, so it is held in memory once.
+// Folder and file name travel in headers (URL-encoded).
 async function uploadAssetToFolder(request, user, env) {
-  const formData = await request.formData();
-  const file = formData.get("file");
-  if (!file || typeof file.arrayBuffer !== "function") {
-    return json({ error: "No file found in request" }, 400);
-  }
-  if (file.size > MAX_UPLOAD_BYTES) return json({ error: "File too large (max 50 MB)" }, 413);
+  const declared = Number(request.headers.get("Content-Length") || 0);
+  if (declared > MAX_UPLOAD_BYTES) return json({ error: "File too large (max 50 MB)" }, 413);
 
-  const path = folderPathOrNull(formData.get("folder"));
+  const path = folderPathOrNull(decodeURIComponent(request.headers.get("X-Folder") || ""));
   if (path === null) return json({ error: "Invalid folder path" }, 400);
 
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const rawName = decodeURIComponent(request.headers.get("X-File-Name") || "");
+  const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_");
+  if (!safeName) return json({ error: "No file name" }, 400);
+
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength === 0) return json({ error: "The file is empty" }, 400);
+  if (bytes.byteLength > MAX_UPLOAD_BYTES) return json({ error: "File too large (max 50 MB)" }, 413);
+
   const key = `${assetsBase(user)}${path ? `${path}/` : ""}${safeName}`;
-  await env.ASSETS_BUCKET.put(key, await file.arrayBuffer(), {
-    httpMetadata: { contentType: file.type || "application/octet-stream" }
+  await env.ASSETS_BUCKET.put(key, bytes, {
+    httpMetadata: { contentType: request.headers.get("Content-Type") || "application/octet-stream" }
   });
   return json({ ok: true, key, url: `/r2/${key}` });
 }
