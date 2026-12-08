@@ -115,17 +115,19 @@
     </div>
 
     <div class="card">
-      <h2>Upload Asset to R2</h2>
-      <div class="field">
-        <label for="assetInput">Select Asset File</label>
-        <input type="file" id="assetInput" />
+      <h2>Asset Files</h2>
+      <div id="assetCrumbs" class="meta"></div>
+      <div class="row">
+        <div>
+          <input type="text" id="newFolderName" placeholder="New folder name" />
+          <button type="button" id="newFolderBtn" class="secondary">Create folder</button>
+        </div>
+        <div>
+          <input type="file" id="assetInput" />
+          <button type="button" id="uploadBtn">Upload here</button>
+        </div>
       </div>
-      <button type="button" id="uploadBtn">Upload</button>
       <div id="status"></div>
-    </div>
-
-    <div class="card">
-      <h2>Uploaded Assets</h2>
       <div id="assetsMeta" class="meta"></div>
       <ul class="asset-list" id="assetList"></ul>
     </div>
@@ -158,6 +160,9 @@
     const statusEl = document.getElementById("status");
     const assetsMetaEl = document.getElementById("assetsMeta");
     const assetListEl = document.getElementById("assetList");
+    const assetCrumbsEl = document.getElementById("assetCrumbs");
+    const newFolderBtn = document.getElementById("newFolderBtn");
+    const newFolderNameEl = document.getElementById("newFolderName");
 
     // ---------- Helpers ----------
 
@@ -311,26 +316,121 @@
       }
     }
 
+    // ---------- Asset folders ----------
+
+    let assetPath = "";
+
+    function setAssetPath(path) {
+      assetPath = path;
+      loadAssets();
+    }
+
+    function renderCrumbs() {
+      assetCrumbsEl.innerHTML = "";
+      const parts = assetPath ? assetPath.split("/") : [];
+      const crumbs = [{ label: "assets", path: "" }];
+      parts.forEach((p, i) => crumbs.push({ label: p, path: parts.slice(0, i + 1).join("/") }));
+      crumbs.forEach((c, i) => {
+        if (i > 0) assetCrumbsEl.appendChild(document.createTextNode(" / "));
+        const a = document.createElement("a");
+        a.href = "#";
+        a.textContent = c.label;
+        a.addEventListener("click", (e) => {
+          e.preventDefault();
+          setAssetPath(c.path);
+        });
+        assetCrumbsEl.appendChild(a);
+      });
+    }
+
+    function addAssetRow(label, actions) {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = label.text;
+      li.appendChild(name);
+      for (const action of actions) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "secondary";
+        btn.textContent = action.label;
+        btn.style.marginLeft = "8px";
+        btn.addEventListener("click", action.onClick);
+        li.appendChild(btn);
+      }
+      assetListEl.appendChild(li);
+    }
+
+    async function assetRequest(url, body, okText) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || "Request failed");
+      if (okText) statusEl.textContent = okText;
+      return data;
+    }
+
     async function loadAssets() {
-      assetsMetaEl.textContent = "Loading assets...";
+      renderCrumbs();
+      assetsMetaEl.textContent = "Loading...";
       assetListEl.innerHTML = "";
 
       try {
-        const res = await fetch("/api/assets", { headers: authHeaders() });
+        const res = await fetch("/api/files/list?path=" + encodeURIComponent(assetPath), {
+          headers: authHeaders()
+        });
         const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || "Failed to load assets");
+        if (!res.ok || !data.ok) throw new Error(data.error || "Failed to load folder");
 
-        assetsMetaEl.textContent = `User: ${data.userId} | Total: ${data.count}`;
+        assetsMetaEl.textContent = `${data.folders.length} folder(s), ${data.files.length} file(s)`;
 
-        if (data.assets.length === 0) {
-          assetListEl.innerHTML = "<li>No assets found for your account.</li>";
+        if (data.folders.length === 0 && data.files.length === 0) {
+          assetListEl.innerHTML = "<li>This folder is empty.</li>";
           return;
         }
 
-        for (const item of data.assets) {
-          const li = document.createElement("li");
-          li.innerHTML = `<a href="${item.url}" target="_blank" rel="noopener">${item.url}</a> (${item.size} bytes)`;
-          assetListEl.appendChild(li);
+        for (const folder of data.folders) {
+          addAssetRow(
+            { text: `[folder] ${folder.name}` },
+            [
+              { label: "Open", onClick: () => setAssetPath(folder.path) },
+              {
+                label: "Delete folder",
+                onClick: async () => {
+                  if (!confirm(`Delete folder "${folder.path}" and everything inside it?`)) return;
+                  try {
+                    await assetRequest("/api/files/delete-folder", { path: folder.path }, "Folder deleted.");
+                    await loadAssets();
+                  } catch (err) {
+                    statusEl.textContent = "Error: " + err.message;
+                  }
+                }
+              }
+            ]
+          );
+        }
+
+        for (const file of data.files) {
+          addAssetRow(
+            { text: `${file.name} (${file.size} bytes)` },
+            [
+              { label: "Open", onClick: () => window.open(file.url, "_blank", "noopener") },
+              {
+                label: "Delete",
+                onClick: async () => {
+                  if (!confirm(`Delete file "${file.name}"?`)) return;
+                  try {
+                    await assetRequest("/api/files/delete", { key: file.key }, "File deleted.");
+                    await loadAssets();
+                  } catch (err) {
+                    statusEl.textContent = "Error: " + err.message;
+                  }
+                }
+              }
+            ]
+          );
         }
       } catch (err) {
         assetsMetaEl.textContent = `Error: ${err.message}`;
@@ -353,6 +453,22 @@
     });
     refreshBtn.addEventListener("click", loadAllUserData);
 
+    newFolderBtn.addEventListener("click", async () => {
+      const name = newFolderNameEl.value.trim();
+      if (!name) {
+        statusEl.textContent = "Type a folder name first.";
+        return;
+      }
+      const path = assetPath ? `${assetPath}/${name}` : name;
+      try {
+        await assetRequest("/api/files/folder", { path }, `Folder "${path}" created.`);
+        newFolderNameEl.value = "";
+        await loadAssets();
+      } catch (err) {
+        statusEl.textContent = "Error: " + err.message;
+      }
+    });
+
     uploadBtn.addEventListener("click", async () => {
       const file = assetInput.files[0];
       if (!file) {
@@ -366,8 +482,9 @@
       try {
         const formData = new FormData();
         formData.append("file", file);
+        formData.append("folder", assetPath);
 
-        const res = await fetch("/api/upload", {
+        const res = await fetch("/api/files/upload", {
           method: "POST",
           headers: authHeaders(),
           body: formData
@@ -376,7 +493,7 @@
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "Upload failed");
 
-        statusEl.innerHTML = `Uploaded successfully! Asset URL: <code>${data.url}</code>`;
+        statusEl.innerHTML = `Uploaded to <code>${assetPath || "assets"}</code>. URL: <code>${data.url}</code>`;
         assetInput.value = "";
         await loadAssets();
       } catch (err) {

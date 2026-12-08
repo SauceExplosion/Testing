@@ -867,6 +867,91 @@ async function handleAgentStep(request, user, env) {
   });
 }
 
+// ---------- Asset file manager (folders under user/<u>/assets/) ----------
+// R2 has no real folders. A folder is a key prefix. An empty folder keeps a hidden ".keep" object.
+
+function assetsBase(user) {
+  return `user/${user.folder}/assets/`;
+}
+
+// "" means root. Returns null if the path is unsafe.
+function folderPathOrNull(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") return "";
+  return safeRelativePath(String(raw).trim());
+}
+
+async function listAssetFolder(request, user, env) {
+  const url = new URL(request.url);
+  const path = folderPathOrNull(url.searchParams.get("path"));
+  if (path === null) return json({ error: "Invalid folder path" }, 400);
+
+  const prefix = assetsBase(user) + (path ? `${path}/` : "");
+  const listed = await env.ASSETS_BUCKET.list({ prefix, delimiter: "/" });
+
+  const folders = (listed.delimitedPrefixes || []).map((p) => {
+    const name = p.slice(prefix.length).replace(/\/$/, "");
+    return { name, path: path ? `${path}/${name}` : name };
+  });
+  const files = listed.objects
+    .filter((o) => o.key !== prefix && !o.key.endsWith("/.keep"))
+    .map((o) => ({
+      name: o.key.slice(prefix.length),
+      key: o.key,
+      url: `/r2/${o.key}`,
+      size: o.size,
+      uploaded: o.uploaded
+    }));
+
+  return json({ ok: true, userId: user.folder, path, folders, files });
+}
+
+async function createAssetFolder(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const path = folderPathOrNull(body.path);
+  if (!path) return json({ error: "Folder name is required (letters, digits, - _ . and spaces)" }, 400);
+
+  await env.ASSETS_BUCKET.put(`${assetsBase(user)}${path}/.keep`, "");
+  return json({ ok: true, path });
+}
+
+async function uploadAssetToFolder(request, user, env) {
+  const formData = await request.formData();
+  const file = formData.get("file");
+  if (!file || typeof file.arrayBuffer !== "function") {
+    return json({ error: "No file found in request" }, 400);
+  }
+  if (file.size > MAX_UPLOAD_BYTES) return json({ error: "File too large (max 50 MB)" }, 413);
+
+  const path = folderPathOrNull(formData.get("folder"));
+  if (path === null) return json({ error: "Invalid folder path" }, 400);
+
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const key = `${assetsBase(user)}${path ? `${path}/` : ""}${safeName}`;
+  await env.ASSETS_BUCKET.put(key, await file.arrayBuffer(), {
+    httpMetadata: { contentType: file.type || "application/octet-stream" }
+  });
+  return json({ ok: true, key, url: `/r2/${key}` });
+}
+
+async function deleteAssetFile(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const key = String(body.key || "");
+  if (!key.startsWith(assetsBase(user)) || key.endsWith("/") || key.split("/").includes("..")) {
+    return json({ error: "Invalid file" }, 400);
+  }
+  await env.ASSETS_BUCKET.delete(key);
+  return json({ ok: true, key });
+}
+
+async function deleteAssetFolder(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const path = folderPathOrNull(body.path);
+  if (!path) return json({ error: "Choose a folder to delete (the root cannot be deleted)" }, 400);
+
+  const deleted = await deletePrefix(env.ASSETS_BUCKET, `${assetsBase(user)}${path}/`);
+  return json({ ok: true, path, deletedCount: deleted });
+}
+
 // ---------- Router ----------
 
 async function route(request, env) {
@@ -902,6 +987,26 @@ async function route(request, env) {
 
   if (pathname === "/api/drafts/discard" && method === "POST") {
     return discardDraft(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/files/list" && method === "GET") {
+    return listAssetFolder(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/files/folder" && method === "POST") {
+    return createAssetFolder(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/files/upload" && method === "POST") {
+    return uploadAssetToFolder(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/files/delete" && method === "POST") {
+    return deleteAssetFile(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/files/delete-folder" && method === "POST") {
+    return deleteAssetFolder(request, await requireUser(request, env, "bearer"), env);
   }
 
   if (pathname === "/api/agent/step" && method === "POST") {
