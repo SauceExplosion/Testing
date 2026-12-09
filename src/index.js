@@ -435,7 +435,12 @@ async function serveGameFiles(request, env, { pathPrefix, r2Kind }) {
   const [owner, game, ...rest] = segments;
 
   if (!owner || !game) return new Response("Not found", { status: 404 });
-  if (owner !== user.folder) return new Response("Forbidden", { status: 403 });
+  // The owner always has access. Others may play (not preview) a live game if the owner shared it with them.
+  const shared =
+    r2Kind === "live" &&
+    owner !== user.folder &&
+    (await isSharedWith(env, owner, sanitize(game), user.folder));
+  if (owner !== user.folder && !shared) return new Response("Forbidden", { status: 403 });
 
   const fileParts = rest.filter((s) => s !== "");
   if (fileParts.length === 0 || url.pathname.endsWith("/")) fileParts.push("index.html");
@@ -957,6 +962,83 @@ async function deleteAssetFolder(request, user, env) {
   return json({ ok: true, path, deletedCount: deleted });
 }
 
+// ---------- Sharing (play-only) ----------
+// Owner's list:      user/<owner>/shares/<game>.json      { "users": ["bob", ...] }
+// Viewer's index:    user/<viewer>/received/<owner>/<game>  (empty object, for "Shared with me")
+
+function shareListKey(owner, game) {
+  return `user/${owner}/shares/${game}.json`;
+}
+
+async function readShareList(env, key) {
+  const obj = await env.ASSETS_BUCKET.get(key);
+  if (!obj) return [];
+  try {
+    const data = JSON.parse(await obj.text());
+    return Array.isArray(data.users) ? data.users.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function isSharedWith(env, owner, game, viewerFolder) {
+  const users = await readShareList(env, shareListKey(owner, game));
+  return users.includes(viewerFolder);
+}
+
+async function writeShareList(env, owner, game, users) {
+  await env.ASSETS_BUCKET.put(shareListKey(owner, game), JSON.stringify({ users }), {
+    httpMetadata: { contentType: "application/json" }
+  });
+}
+
+async function listShares(request, user, env) {
+  const game = sanitize(new URL(request.url).searchParams.get("game"));
+  if (!game) return json({ error: "gameName is required" }, 400);
+  const users = await readShareList(env, shareListKey(user.folder, game));
+  return json({ ok: true, game, users });
+}
+
+async function addShare(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const game = sanitize(body.gameName);
+  const viewer = sanitize(body.username);
+  if (!game) return json({ error: "gameName is required" }, 400);
+  if (!viewer) return json({ error: "Username is required" }, 400);
+  if (viewer === user.folder) return json({ error: "You already own this project" }, 400);
+  if (!(await prefixHasFiles(env.ASSETS_BUCKET, projectPrefix(user.folder, game)))) {
+    return json({ error: `Project not found: ${game}` }, 404);
+  }
+
+  const users = await readShareList(env, shareListKey(user.folder, game));
+  if (!users.includes(viewer)) users.push(viewer);
+  await writeShareList(env, user.folder, game, users);
+  await env.ASSETS_BUCKET.put(`user/${viewer}/received/${user.folder}/${game}`, "");
+  return json({ ok: true, game, users });
+}
+
+async function removeShare(request, user, env) {
+  const body = await request.json().catch(() => ({}));
+  const game = sanitize(body.gameName);
+  const viewer = sanitize(body.username);
+  if (!game || !viewer) return json({ error: "gameName and username are required" }, 400);
+
+  const users = (await readShareList(env, shareListKey(user.folder, game))).filter((u) => u !== viewer);
+  await writeShareList(env, user.folder, game, users);
+  await env.ASSETS_BUCKET.delete(`user/${viewer}/received/${user.folder}/${game}`);
+  return json({ ok: true, game, users });
+}
+
+async function listSharedWithMe(user, env) {
+  const prefix = `user/${user.folder}/received/`;
+  const listed = await env.ASSETS_BUCKET.list({ prefix });
+  const items = listed.objects
+    .map((o) => o.key.slice(prefix.length).split("/"))
+    .filter((parts) => parts.length === 2)
+    .map(([owner, game]) => ({ owner, game, playUrl: `/play/${owner}/${encodeURIComponent(game)}/` }));
+  return json({ ok: true, items });
+}
+
 // ---------- Router ----------
 
 async function route(request, env) {
@@ -992,6 +1074,22 @@ async function route(request, env) {
 
   if (pathname === "/api/drafts/discard" && method === "POST") {
     return discardDraft(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/shares/list" && method === "GET") {
+    return listShares(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/shares/add" && method === "POST") {
+    return addShare(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/shares/remove" && method === "POST") {
+    return removeShare(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/shared-with-me" && method === "GET") {
+    return listSharedWithMe(await requireUser(request, env, "bearer"), env);
   }
 
   if (pathname === "/api/files/list" && method === "GET") {

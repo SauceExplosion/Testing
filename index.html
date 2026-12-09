@@ -131,6 +131,23 @@
       <div id="assetsMeta" class="meta"></div>
       <ul class="asset-list" id="assetList"></ul>
     </div>
+
+    <div class="card">
+      <h2>Share a Project (play only)</h2>
+      <div class="row">
+        <select id="shareGame"></select>
+        <div>
+          <input type="text" id="shareUser" placeholder="Username to share with" />
+          <button type="button" id="shareAddBtn">Share</button>
+        </div>
+      </div>
+      <ul class="asset-list" id="shareList"></ul>
+    </div>
+
+    <div class="card">
+      <h2>Shared with Me</h2>
+      <ul class="asset-list" id="sharedWithMeList"></ul>
+    </div>
   </div>
 
   <script>
@@ -163,6 +180,11 @@
     const assetCrumbsEl = document.getElementById("assetCrumbs");
     const newFolderBtn = document.getElementById("newFolderBtn");
     const newFolderNameEl = document.getElementById("newFolderName");
+    const shareGameEl = document.getElementById("shareGame");
+    const shareUserEl = document.getElementById("shareUser");
+    const shareAddBtn = document.getElementById("shareAddBtn");
+    const shareListEl = document.getElementById("shareList");
+    const sharedWithMeEl = document.getElementById("sharedWithMeList");
 
     // ---------- Helpers ----------
 
@@ -449,8 +471,107 @@
     }
 
     async function loadAllUserData() {
-      await Promise.all([loadGames(), loadAssets()]);
+      await Promise.all([loadGames(), loadAssets(), loadSharing()]);
     }
+
+    // ---------- Sharing ----------
+
+    async function loadSharing() {
+      const gRes = await fetch("/api/games", { headers: authHeaders() });
+      const gData = await readJsonOrStatus(gRes);
+      shareGameEl.innerHTML = "";
+      for (const g of gData.games || []) {
+        const opt = document.createElement("option");
+        opt.value = g.name;
+        opt.textContent = g.name;
+        shareGameEl.appendChild(opt);
+      }
+      await loadShareList();
+      await loadSharedWithMe();
+    }
+
+    async function loadShareList() {
+      shareListEl.innerHTML = "";
+      const game = shareGameEl.value;
+      if (!game) {
+        shareListEl.innerHTML = "<li>No projects yet.</li>";
+        return;
+      }
+      const res = await fetch("/api/shares/list?game=" + encodeURIComponent(game), { headers: authHeaders() });
+      const data = await readJsonOrStatus(res);
+      if (!res.ok || !data.ok) {
+        statusEl.textContent = "Error: " + data.error;
+        return;
+      }
+      if (data.users.length === 0) {
+        shareListEl.innerHTML = "<li>Not shared with anyone.</li>";
+        return;
+      }
+      for (const user of data.users) {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.textContent = `${user} can play`;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "secondary";
+        btn.style.marginLeft = "8px";
+        btn.textContent = "Remove";
+        btn.addEventListener("click", async () => {
+          if (!confirm(`Stop sharing "${game}" with ${user}?`)) return;
+          try {
+            await assetRequest("/api/shares/remove", { gameName: game, username: user }, "Access removed.");
+            await loadShareList();
+          } catch (err) {
+            statusEl.textContent = "Error: " + err.message;
+          }
+        });
+        li.appendChild(name);
+        li.appendChild(btn);
+        shareListEl.appendChild(li);
+      }
+    }
+
+    async function loadSharedWithMe() {
+      sharedWithMeEl.innerHTML = "";
+      const res = await fetch("/api/shared-with-me", { headers: authHeaders() });
+      const data = await readJsonOrStatus(res);
+      if (!res.ok || !data.ok) {
+        sharedWithMeEl.innerHTML = `<li>Error: ${data.error}</li>`;
+        return;
+      }
+      if (data.items.length === 0) {
+        sharedWithMeEl.innerHTML = "<li>Nothing shared with you yet.</li>";
+        return;
+      }
+      for (const item of data.items) {
+        const li = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = item.playUrl;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = `${item.game} (from ${item.owner})`;
+        li.appendChild(link);
+        sharedWithMeEl.appendChild(li);
+      }
+    }
+
+    shareGameEl.addEventListener("change", loadShareList);
+
+    shareAddBtn.addEventListener("click", async () => {
+      const username = shareUserEl.value.trim();
+      const game = shareGameEl.value;
+      if (!username || !game) {
+        statusEl.textContent = "Choose a project and type a username.";
+        return;
+      }
+      try {
+        await assetRequest("/api/shares/add", { gameName: game, username }, `Shared "${game}" with ${username}.`);
+        shareUserEl.value = "";
+        await loadShareList();
+      } catch (err) {
+        statusEl.textContent = "Error: " + err.message;
+      }
+    });
 
     // ---------- Events ----------
 
