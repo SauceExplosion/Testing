@@ -1029,12 +1029,40 @@ async function removeShare(request, user, env) {
   return json({ ok: true, game, users });
 }
 
-// Players to share with: every user folder in R2, except yourself.
-// A user appears here once they have uploaded or created something.
+// Players to share with: every registered Keycloak user, except yourself.
+// Uses the read-only "player-directory" client (view-users role only).
+// Its secret is the Worker secret PLAYER_DIRECTORY_SECRET.
 async function listPlayers(user, env) {
-  const listed = await env.ASSETS_BUCKET.list({ prefix: "user/", delimiter: "/" });
-  const players = (listed.delimitedPrefixes || [])
-    .map((p) => p.slice("user/".length).replace(/\/$/, ""))
+  if (!env.PLAYER_DIRECTORY_SECRET) {
+    return json({ error: "PLAYER_DIRECTORY_SECRET is not set on the Worker" }, 500);
+  }
+  const issuer = new URL(env.KEYCLOAK_ISSUER);
+  const realm = issuer.pathname.split("/").filter(Boolean).pop();
+
+  const tokenRes = await fetch(`${env.KEYCLOAK_ISSUER}/protocol/openid-connect/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: "player-directory",
+      client_secret: env.PLAYER_DIRECTORY_SECRET
+    })
+  });
+  const tokenData = await tokenRes.json().catch(() => ({}));
+  if (!tokenRes.ok || !tokenData.access_token) {
+    return json({ error: `Could not get directory access (${tokenRes.status})` }, 500);
+  }
+
+  const res = await fetch(`${issuer.origin}/admin/realms/${realm}/users?max=1000&enabled=true`, {
+    headers: { Authorization: `Bearer ${tokenData.access_token}` }
+  });
+  const users = await res.json().catch(() => null);
+  if (!res.ok || !Array.isArray(users)) {
+    return json({ error: `Could not list users (${res.status})` }, 500);
+  }
+
+  const players = users
+    .map((u) => sanitize(u.username))
     .filter((name) => name && name !== user.folder)
     .sort();
   return json({ ok: true, players });
