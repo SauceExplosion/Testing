@@ -1039,23 +1039,33 @@ async function listPlayers(user, env) {
   const issuer = new URL(env.KEYCLOAK_ISSUER);
   const realm = issuer.pathname.split("/").filter(Boolean).pop();
 
-  const tokenRes = await fetch(`${env.KEYCLOAK_ISSUER}/protocol/openid-connect/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "client_credentials",
-      client_id: "player-directory",
-      client_secret: env.PLAYER_DIRECTORY_SECRET
-    })
-  });
+  let tokenRes;
+  try {
+    tokenRes = await fetch(`${env.KEYCLOAK_ISSUER}/protocol/openid-connect/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: "player-directory",
+        client_secret: env.PLAYER_DIRECTORY_SECRET
+      })
+    });
+  } catch (err) {
+    return json({ error: `Could not reach Keycloak: ${err.message}` }, 500);
+  }
   const tokenData = await tokenRes.json().catch(() => ({}));
   if (!tokenRes.ok || !tokenData.access_token) {
     return json({ error: `Could not get directory access (${tokenRes.status})` }, 500);
   }
 
-  const res = await fetch(`${issuer.origin}/admin/realms/${realm}/users?max=1000&enabled=true`, {
-    headers: { Authorization: `Bearer ${tokenData.access_token}` }
-  });
+  let res;
+  try {
+    res = await fetch(`${issuer.origin}/admin/realms/${realm}/users?max=1000&enabled=true`, {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` }
+    });
+  } catch (err) {
+    return json({ error: `Could not reach Keycloak admin API: ${err.message}` }, 500);
+  }
   const users = await res.json().catch(() => null);
   if (!res.ok || !Array.isArray(users)) {
     return json({ error: `Could not list users (${res.status})` }, 500);
