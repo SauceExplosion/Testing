@@ -12,7 +12,7 @@
   "clients": [
     {
       "clientId": "game-studio-web",
-      "name": "AI Mini-Game Studio Web",
+      "name": "Project Generation Platform Web",
       "enabled": true,
       "publicClient": true,
       "standardFlowEnabled": true,

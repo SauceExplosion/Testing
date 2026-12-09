@@ -1,4 +1,4 @@
-// AI Mini-Game Studio Worker
+// Project Generation Platform Worker
 // Auth: Keycloak issues RS256 JWTs. The Worker verifies them against the realm JWKS.
 // The user folder is always taken from the verified token, never from the request.
 //
@@ -476,7 +476,7 @@ const MINIMAX_DEFAULT_BASE = "https://api.minimax.io/v1";
 const MINIMAX_DEFAULT_MODEL = "MiniMax-M4";
 
 const AGENT_SYSTEM_PROMPT = [
-  "You are the editing assistant for a browser mini-game studio.",
+  "You are the editing assistant for the Project Generation Platform.",
   "The game is plain HTML/JS/CSS in one folder; index.html is the entry point.",
   "The game runs in the user's web browser (an iframe preview). Write only browser code. Do not use Node.js APIs, server code, or anything that needs a build step or local install.",
   "You can only read and change files in the user's draft folder, using the provided tools. You cannot run code or commands.",
