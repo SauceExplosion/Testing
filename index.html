@@ -137,7 +137,7 @@
       <div class="row">
         <select id="shareGame"></select>
         <div>
-          <input type="text" id="shareUser" placeholder="Username to share with" />
+          <select id="shareUser"></select>
           <button type="button" id="shareAddBtn">Share</button>
         </div>
       </div>
@@ -486,8 +486,26 @@
         opt.textContent = g.name;
         shareGameEl.appendChild(opt);
       }
+      await loadPlayers();
       await loadShareList();
       await loadSharedWithMe();
+    }
+
+    async function loadPlayers() {
+      const res = await fetch("/api/players", { headers: authHeaders() });
+      const data = await readJsonOrStatus(res);
+      shareUserEl.innerHTML = "";
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = data.ok ? "Choose a player" : "Could not load players";
+      shareUserEl.appendChild(placeholder);
+      if (!res.ok || !data.ok) return;
+      for (const name of data.players) {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        shareUserEl.appendChild(opt);
+      }
     }
 
     async function loadShareList() {
@@ -558,10 +576,10 @@
     shareGameEl.addEventListener("change", loadShareList);
 
     shareAddBtn.addEventListener("click", async () => {
-      const username = shareUserEl.value.trim();
+      const username = shareUserEl.value;
       const game = shareGameEl.value;
       if (!username || !game) {
-        statusEl.textContent = "Choose a project and type a username.";
+        statusEl.textContent = "Choose a project and a player.";
         return;
       }
       try {

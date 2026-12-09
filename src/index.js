@@ -1029,6 +1029,17 @@ async function removeShare(request, user, env) {
   return json({ ok: true, game, users });
 }
 
+// Players to share with: every user folder in R2, except yourself.
+// A user appears here once they have uploaded or created something.
+async function listPlayers(user, env) {
+  const listed = await env.ASSETS_BUCKET.list({ prefix: "user/", delimiter: "/" });
+  const players = (listed.delimitedPrefixes || [])
+    .map((p) => p.slice("user/".length).replace(/\/$/, ""))
+    .filter((name) => name && name !== user.folder)
+    .sort();
+  return json({ ok: true, players });
+}
+
 async function listSharedWithMe(user, env) {
   const prefix = `user/${user.folder}/received/`;
   const listed = await env.ASSETS_BUCKET.list({ prefix });
@@ -1086,6 +1097,10 @@ async function route(request, env) {
 
   if (pathname === "/api/shares/remove" && method === "POST") {
     return removeShare(request, await requireUser(request, env, "bearer"), env);
+  }
+
+  if (pathname === "/api/players" && method === "GET") {
+    return listPlayers(await requireUser(request, env, "bearer"), env);
   }
 
   if (pathname === "/api/shared-with-me" && method === "GET") {
