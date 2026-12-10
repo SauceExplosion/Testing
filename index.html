@@ -497,7 +497,7 @@
       shareUserEl.innerHTML = "";
       const placeholder = document.createElement("option");
       placeholder.value = "";
-      placeholder.textContent = data.ok ? "Choose a player" : "Could not load players: " + (data.error || res.status);
+      placeholder.textContent = data.ok ? "Choose a player" : "Could not load players from database: " + (data.error || res.status);
       shareUserEl.appendChild(placeholder);
       if (!res.ok || !data.ok) return;
       for (const name of data.players) {
