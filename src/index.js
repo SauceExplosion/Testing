@@ -1073,6 +1073,7 @@ async function listPlayers(user, env) {
   }
 
   const players = users
+    .filter((u) => !String(u.username || "").startsWith("service-account-"))
     .map((u) => sanitize(u.username))
     .filter((name) => name && name !== user.folder)
     .sort();
