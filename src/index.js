@@ -1034,7 +1034,7 @@ async function removeShare(request, user, env) {
 // Its secret is the Worker secret PLAYER_DIRECTORY_SECRET.
 async function listPlayers(user, env) {
   if (!env.PLAYER_DIRECTORY_SECRET) {
-    return json({ error: "PLAYER_DIRECTORY_SECRET is not set on the Worker" + env.PLAYER_DIRECTORY_SECRET }, 500);
+    return json({ error: "PLAYER_DIRECTORY_SECRET is not set on the Worker" }, 500);
   }
   const issuer = new URL(env.KEYCLOAK_ISSUER);
   const realm = issuer.pathname.split("/").filter(Boolean).pop();
